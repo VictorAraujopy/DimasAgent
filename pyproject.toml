@@ -1,6 +1,6 @@
 [project]
 name = "dimasagent"
-version = "0.1.0"
+version = "1.0.0"
 description = "Telegram assistant for a store team: answers about products, prices and stock from the store's ERP and opens tickets for the developer."
 readme = "README.md"
 authors = [
