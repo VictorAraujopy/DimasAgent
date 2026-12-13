@@ -1,0 +1,27 @@
+# Dimas in a container on the Mac. From the project root:
+#   docker compose -f deploy/compose.yaml up -d --build
+#   docker compose -f deploy/compose.yaml logs -f
+name: dimasagent
+
+services:
+  dimas:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    env_file: ../.env
+    environment:
+      # Log times in the store's time zone instead of UTC.
+      TZ: America/Sao_Paulo
+    volumes:
+      # The bot's local data (Bling tokens, person prompts), at the same path relative to the project as on the
+      # Mac. The folder and not single files: every token renewal saves by an atomic rename, which fails on a mounted file.
+      - ../data:/app/data
+    # Back after a crash, and after the Mac restarts once Colima is up; stops only when stopped by hand.
+    restart: unless-stopped
+    # A tiny init as process 1 passes the stop signal to Python, which then stops at once instead of after 10 s.
+    init: true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

@@ -1,0 +1,130 @@
+"""Tests for talking to the Telegram Bot API and reading its updates, with the network replaced."""
+
+import httpx
+import pytest
+
+from dimasagent.telegram import telegram_api
+from dimasagent.telegram.telegram_api import TelegramRequestError, get_updates, send_message, split_text
+from dimasagent.telegram.update_schema import incoming_message_from
+from fake_settings import FAKE_BOT_TOKEN, telegram_settings
+
+
+class FakeTelegram:
+    """Stands in for httpx.post: answers every method with the given answer and keeps the requests."""
+
+    def __init__(self, answer: httpx.Response | Exception) -> None:
+        self.answer = answer
+        self.requests: list[tuple[str, dict]] = []
+
+    def post(self, url: str, json: dict, timeout: float) -> httpx.Response:
+        """Record the method and payload, then answer."""
+        self.requests.append((url.rsplit("/", 1)[-1], json))
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+def use_fake_telegram(monkeypatch: pytest.MonkeyPatch, answer: httpx.Response | Exception) -> FakeTelegram:
+    """Send this test's calls to a fake Telegram."""
+    fake_telegram = FakeTelegram(answer)
+    monkeypatch.setattr(telegram_api.httpx, "post", fake_telegram.post)
+    return fake_telegram
+
+
+def update_with(message: dict) -> dict:
+    """An update carrying the given message."""
+    return {"update_id": 5, "message": message}
+
+
+def private_text(text: str | None) -> dict:
+    """A message from an invented person in a private chat."""
+    message = {"chat": {"id": 111, "type": "private"}, "from": {"id": 111, "first_name": "Ana"}}
+    if text is not None:
+        message["text"] = text
+    return message
+
+
+def test_a_long_text_is_cut_at_line_breaks_within_the_limit() -> None:
+    """No piece goes over the limit, and lines are not cut in half when there is a line break."""
+    text = "\n".join(f"linha {number}" for number in range(100))
+
+    pieces = split_text(text, max_length=50)
+
+    assert all(len(piece) <= 50 for piece in pieces)
+    assert all(piece.startswith("linha") for piece in pieces)
+    assert "\n".join(pieces) == text
+
+
+def test_a_text_without_line_breaks_is_cut_at_the_limit() -> None:
+    """One very long line still fits Telegram's limit."""
+    assert split_text("x" * 120, max_length=50) == ["x" * 50, "x" * 50, "x" * 20]
+
+
+def test_long_answers_go_in_several_messages(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Telegram refuses more than 4096 characters per message."""
+    fake_telegram = use_fake_telegram(monkeypatch, httpx.Response(200, json={"ok": True, "result": {}}))
+
+    send_message(telegram_settings(), 111, "x" * 5000)
+
+    assert [method for method, _ in fake_telegram.requests] == ["sendMessage", "sendMessage"]
+
+
+def test_the_offset_is_sent_only_when_there_is_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first poll has no offset; the next ones confirm what was already handled."""
+    fake_telegram = use_fake_telegram(monkeypatch, httpx.Response(200, json={"ok": True, "result": []}))
+
+    get_updates(telegram_settings(), None)
+    get_updates(telegram_settings(), 6)
+
+    first_payload, second_payload = (payload for _, payload in fake_telegram.requests)
+    assert "offset" not in first_payload
+    assert second_payload["offset"] == 6
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [httpx.ConnectError(f"failed to reach https://api.telegram.org/bot{FAKE_BOT_TOKEN}/getUpdates"), httpx.Response(401, json={"ok": False, "description": "Unauthorized"})],
+    ids=["network-error", "refused"],
+)
+def test_errors_never_carry_the_bot_token(monkeypatch: pytest.MonkeyPatch, answer: httpx.Response | Exception) -> None:
+    """Neither the message nor the chained exception holds the token, so the log cannot leak it."""
+    use_fake_telegram(monkeypatch, answer)
+
+    with pytest.raises(TelegramRequestError) as raised:
+        get_updates(telegram_settings(), None)
+
+    assert FAKE_BOT_TOKEN not in str(raised.value)
+    assert raised.value.__cause__ is None
+    assert "getUpdates" in str(raised.value)
+
+
+def test_a_private_text_message_is_read() -> None:
+    """Who wrote, where, and what."""
+    message = incoming_message_from(update_with(private_text("tem fita?")))
+
+    assert message is not None
+    assert (message.chat_id, message.user_id, message.user_name, message.text) == (111, 111, "Ana", "tem fita?")
+    assert message.is_private_chat is True
+
+
+def test_a_photo_has_no_text() -> None:
+    """Non-text messages are read with text None, to be answered with a notice."""
+    message = incoming_message_from(update_with(private_text(None)))
+
+    assert message is not None
+    assert message.text is None
+
+
+def test_a_group_message_is_marked_as_not_private() -> None:
+    """The handler ignores groups, so the flag has to be right."""
+    group_message = {"chat": {"id": -900, "type": "group"}, "from": {"id": 111, "first_name": "Ana"}, "text": "oi"}
+
+    message = incoming_message_from(update_with(group_message))
+
+    assert message is not None
+    assert message.is_private_chat is False
+
+
+def test_an_update_without_a_message_is_skipped() -> None:
+    """Other kinds of update (edits, channel posts) carry no message from a person."""
+    assert incoming_message_from({"update_id": 5, "edited_message": {}}) is None

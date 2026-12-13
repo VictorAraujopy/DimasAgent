@@ -1,0 +1,8 @@
+# Allowlist: only what the image needs goes into the build.
+# Secrets (.env), tokens, data and git history never reach the image, not even by mistake.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!src/
+**/__pycache__

@@ -1,0 +1,83 @@
+"""Talk to the Telegram Bot API: wait for updates (long polling) and send messages.
+
+Long polling: getUpdates stays open until a message arrives or POLL_TIMEOUT_SECONDS
+pass, so the bot hears messages within a second without opening any port.
+The bot token goes inside every URL (/bot<token>/method), so no URL is ever put in
+an error: errors name only the method. main.py silences the httpx logger, which
+prints URLs.
+"""
+
+from typing import Any
+
+import httpx
+
+from dimasagent.settings import TelegramSettings
+
+TELEGRAM_API_URL = "https://api.telegram.org"
+POLL_TIMEOUT_SECONDS = 50
+# The HTTP timeout must outlast the long poll, or every quiet poll would end as an error.
+REQUEST_TIMEOUT_SECONDS = POLL_TIMEOUT_SECONDS + 10
+# Telegram refuses longer messages.
+MAX_MESSAGE_LENGTH = 4096
+ERROR_DESCRIPTION_PREVIEW_LENGTH = 200
+
+
+class TelegramRequestError(RuntimeError):
+    """Telegram did not do what was asked; the message never carries the bot token."""
+
+
+def get_bot_username(settings: TelegramSettings) -> str:
+    """Return the bot's @username, which also proves the token works."""
+    bot = call(settings, "getMe", {})
+    return bot["username"]
+
+
+def get_updates(settings: TelegramSettings, offset: int | None) -> list[dict]:
+    """Wait for new messages; passing an offset confirms every update before it, so they never come again."""
+    payload: dict = {"timeout": POLL_TIMEOUT_SECONDS, "allowed_updates": ["message"]}
+    if offset is not None:
+        payload["offset"] = offset
+    return call(settings, "getUpdates", payload)
+
+
+def send_message(settings: TelegramSettings, chat_id: int, text: str) -> None:
+    """Send a text, in several messages when it is longer than Telegram allows."""
+    for piece in split_text(text, MAX_MESSAGE_LENGTH):
+        call(settings, "sendMessage", {"chat_id": chat_id, "text": piece})
+
+
+def send_typing(settings: TelegramSettings, chat_id: int) -> None:
+    """Show "typing..." in the chat while the answer is being prepared."""
+    call(settings, "sendChatAction", {"chat_id": chat_id, "action": "typing"})
+
+
+def split_text(text: str, max_length: int) -> list[str]:
+    """Cut a text into pieces no longer than max_length, at a line break when there is one."""
+    pieces: list[str] = []
+    remaining_text = text
+    while len(remaining_text) > max_length:
+        cut_at = remaining_text.rfind("\n", 0, max_length)
+        if cut_at <= 0:
+            cut_at = max_length
+        pieces.append(remaining_text[:cut_at])
+        remaining_text = remaining_text[cut_at:].lstrip("\n")
+    pieces.append(remaining_text)
+    return pieces
+
+
+def call(settings: TelegramSettings, method: str, payload: dict) -> Any:
+    """Call one Bot API method and return its result, whose shape depends on the method."""
+    url = f"{TELEGRAM_API_URL}/bot{settings.bot_token.get_secret_value()}/{method}"
+    try:
+        response = httpx.post(url, json=payload, timeout=REQUEST_TIMEOUT_SECONDS)
+    except httpx.HTTPError as network_error:
+        # from None: the original exception may carry the URL, and the URL carries the token.
+        raise TelegramRequestError(f"Telegram unreachable on {method}: {type(network_error).__name__}") from None
+    try:
+        answer = response.json()
+    except ValueError:
+        raise TelegramRequestError(f"Telegram answered {method} with {response.status_code} and no JSON") from None
+    if not answer.get("ok"):
+        description = str(answer.get("description", ""))[:ERROR_DESCRIPTION_PREVIEW_LENGTH]
+        raise TelegramRequestError(f"Telegram refused {method} ({response.status_code}): {description}")
+    return answer["result"]
