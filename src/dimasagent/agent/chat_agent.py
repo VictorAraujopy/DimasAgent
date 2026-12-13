@@ -3,12 +3,14 @@
 Each round sends the instructions, the chat's current conversation (see memory)
 and the turn so far to the LLM. When it asks for tools, they run and their
 results join the turn for the next round; when it answers with text, the whole
-turn is saved. A turn that
-fails halfway is not remembered, so the memory never holds half a conversation.
+turn is saved. A turn that fails halfway is not remembered, so the memory never
+holds half a conversation.
+
 Images are seen only in the turn they came with; memory keeps a note in their
 place. Kept, an image would cost its tokens again with every later message, and
 its base64 text, hundreds of thousands of characters, would make the memory's
 size estimate push out every older turn. A PDF's text is kept like any text.
+
 Tool results are kept only in their own turn too: memory keeps the call and a
 note in place of the result, so later messages read prices and stock again
 instead of reusing old ones, and carry far fewer tokens.
