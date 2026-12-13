@@ -49,6 +49,7 @@ def ask_model(settings: LlmSettings, model: str, messages: list[ChatMessage], to
         "model": model,
         "messages": messages,
         "tools": tools,
+        "reasoning": {"effort": "max"},
         "provider": PROVIDER_REQUIREMENTS,
         "usage": {"include": True},
     }
