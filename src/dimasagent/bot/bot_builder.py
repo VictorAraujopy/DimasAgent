@@ -19,7 +19,7 @@ from dimasagent.settings import (
     load_github_settings_if_set,
     load_settings,
 )
-from dimasagent.tools.product_tools import ProductDetailsTool, SearchProductsTool
+from dimasagent.tools.product_tools import ListStockTool, ProductDetailsTool, SearchProductsTool
 from dimasagent.tools.ticket_tool import OpenTicketTool
 from dimasagent.tools.tool_schema import Tool
 from dimasagent.tools.toolbox import Toolbox
@@ -51,7 +51,11 @@ def build_agent(
 
 def build_tools(bling_settings: BlingSettings, github_settings: GitHubSettings | None, catalog: ProductCatalog) -> list[Tool]:
     """Return the product tools, plus the ticket tool when GitHub is configured."""
-    product_tools: list[Tool] = [SearchProductsTool(catalog, bling_settings), ProductDetailsTool(bling_settings)]
+    product_tools: list[Tool] = [
+        SearchProductsTool(catalog, bling_settings),
+        ListStockTool(catalog),
+        ProductDetailsTool(bling_settings),
+    ]
     if github_settings is None:
         LOGGER.warning("GITHUB_TOKEN is not set: Dimas runs without the ticket tool")
         return product_tools

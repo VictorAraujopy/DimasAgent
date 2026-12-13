@@ -2,9 +2,10 @@
 
 Bling's own name filter only matches the start of the whole name ("20A" or a
 brand find nothing), so the catalog is read once (about 30 requests) and
-searched here. It is read again when older than CATALOG_MAX_AGE, by main.py
-between two Telegram polls, never in the middle of an answer. The catalog only
-finds products: their price and stock are read fresh from Bling for each answer.
+searched here. It is read again when older than CATALOG_MAX_AGE, by the bot
+between two Telegram polls, never in the middle of an answer. A search only
+finds products here and reads their price and stock fresh from Bling; the stock
+list counts and lists with the stock read along with the catalog.
 """
 
 import logging
@@ -48,14 +49,18 @@ class ProductCatalog:
         self.loaded_at = time.monotonic()
         LOGGER.info("product catalog read from Bling: %d active products", len(self.products))
 
-    def search(self, query: str) -> list[ProductSummary]:
-        """Return every product whose name or code matches all words of the query, in name order."""
+    def every_product(self) -> list[ProductSummary]:
+        """Return every active product in name order, reading them from Bling on the first use."""
         if self.loaded_at is None:
             self.load()
+        return self.products
+
+    def search(self, query: str) -> list[ProductSummary]:
+        """Return every product whose name or code matches all words of the query, in name order."""
         typed_words = words_of(query)
         if not typed_words:
             return []
-        return [product for product in self.products if product_matches(typed_words, product)]
+        return [product for product in self.every_product() if product_matches(typed_words, product)]
 
 
 def product_matches(typed_words: list[str], product: ProductSummary) -> bool:

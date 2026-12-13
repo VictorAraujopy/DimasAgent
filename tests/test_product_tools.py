@@ -5,11 +5,16 @@ from decimal import Decimal
 import pytest
 
 from dimasagent.bling.bling_auth import BlingAuthorizationLostError
+from dimasagent.bling import product_catalog
 from dimasagent.bling.bling_client import BlingProductNotFoundError, BlingRequestError
+from dimasagent.bling.product_catalog import ProductCatalog
 from dimasagent.bling.product_schema import ProductSummary
 from dimasagent.tools import product_tools
 from dimasagent.tools.product_tools import (
-    MAX_PRODUCTS_SHOWN,
+    SEARCH_PAGE_SIZE,
+    STOCK_LIST_PAGE_SIZE,
+    ListStockArguments,
+    ListStockTool,
     ProductDetailsArguments,
     ProductDetailsTool,
     SearchProductsArguments,
@@ -57,13 +62,19 @@ def test_a_search_shows_the_current_price_and_stock_from_bling(monkeypatch: pyte
 
     assert result == {
         "total_found": 1,
+        "page": 1,
+        "total_pages": 1,
         "products": [{"product_id": 1, "name": "PRODUTO 1", "code": "", "price": "R$ 1.234,50", "available_stock": 7}],
     }
 
 
-def test_a_big_search_shows_the_first_ones_and_says_there_are_more(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Only the first MAX_PRODUCTS_SHOWN are read from Bling, and the LLM is told to narrow the search."""
-    many_products = [product(number) for number in range(1, 41)]
+# Three pages of search results: two full ones, and ten products on the last.
+FOUND_COUNT = 2 * SEARCH_PAGE_SIZE + 10
+
+
+def search_page(monkeypatch: pytest.MonkeyPatch, page: int) -> tuple[dict, list[list[int]]]:
+    """Ask for one page of a search that finds FOUND_COUNT products; return the result and the ids read from Bling."""
+    found_products = [product(number) for number in range(1, FOUND_COUNT + 1)]
     asked_ids: list[list[int]] = []
 
     def fake_read(settings: object, product_ids: list[int]) -> list[ProductSummary]:
@@ -71,12 +82,40 @@ def test_a_big_search_shows_the_first_ones_and_says_there_are_more(monkeypatch: 
         return [product(product_id) for product_id in product_ids]
 
     monkeypatch.setattr(product_tools, "read_current_products", fake_read)
-    result = SearchProductsTool(FakeCatalog(many_products), bling_settings()).run(SearchProductsArguments(query="x"), REQUESTER)
+    tool = SearchProductsTool(FakeCatalog(found_products), bling_settings())
+    result = tool.run(SearchProductsArguments(query="x", page=page), REQUESTER)
+    return result, asked_ids
 
-    assert asked_ids == [list(range(1, MAX_PRODUCTS_SHOWN + 1))]
-    assert result["total_found"] == 40
-    assert len(result["products"]) == MAX_PRODUCTS_SHOWN
+
+def test_a_big_search_shows_the_first_page_and_says_there_are_more(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the first SEARCH_PAGE_SIZE are read from Bling, and the LLM is told about the next pages."""
+    result, asked_ids = search_page(monkeypatch, page=1)
+
+    assert asked_ids == [list(range(1, SEARCH_PAGE_SIZE + 1))]
+    assert (result["total_found"], result["page"], result["total_pages"]) == (FOUND_COUNT, 1, 3)
     assert "note" in result
+
+
+def test_the_next_page_reads_its_own_products_fresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Page 2 asks Bling for its products, so their price and stock are current too."""
+    result, asked_ids = search_page(monkeypatch, page=2)
+
+    assert asked_ids == [list(range(SEARCH_PAGE_SIZE + 1, 2 * SEARCH_PAGE_SIZE + 1))]
+    assert result["page"] == 2
+
+
+def test_the_last_search_page_has_the_rest_and_no_note(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nothing comes after it, so the LLM is not told to offer more."""
+    result, _ = search_page(monkeypatch, page=3)
+
+    assert [listed["product_id"] for listed in result["products"]] == list(range(2 * SEARCH_PAGE_SIZE + 1, FOUND_COUNT + 1))
+    assert "note" not in result
+
+
+def test_a_search_page_past_the_end_says_which_is_the_last(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The LLM can correct itself."""
+    with pytest.raises(ToolError, match="the last one is 3"):
+        search_page(monkeypatch, page=4)
 
 
 def test_bling_down_becomes_a_tool_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -93,6 +132,79 @@ def test_a_lost_authorization_tells_the_person_the_developer_must_reconnect(monk
 
     with pytest.raises(ToolError, match="developer"):
         search(monkeypatch, catalog, current_products=[])
+
+
+def stocked(product_id: int, name: str, stock: str) -> ProductSummary:
+    """An invented product with a name and a stock; the price does not matter in a stock list."""
+    return ProductSummary(product_id=product_id, name=name, code="", price=Decimal("1"), available_stock=Decimal(stock))
+
+
+SMALL_STORE = [
+    stocked(1, "TOMADA 10A", stock="0"),
+    stocked(2, "CABO FLEX 2,5MM", stock="120.5"),
+    stocked(3, "DISJUNTOR 1P 20A", stock="-2"),
+    stocked(4, "DISJUNTOR 2P 20A", stock="4"),
+]
+
+
+def list_stock(monkeypatch: pytest.MonkeyPatch, store: list[ProductSummary], **arguments: object) -> dict:
+    """Run list_stock on a real catalog read from the invented store, and return what the LLM reads."""
+    monkeypatch.setattr(product_catalog, "read_active_products", lambda settings: store)
+    tool = ListStockTool(ProductCatalog(bling_settings()))
+    return tool.run(ListStockArguments.model_validate(arguments), REQUESTER)
+
+
+def test_the_stock_list_counts_everything_and_lists_what_is_in_stock_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """In name order, without the price, saying how old the stock is."""
+    result = list_stock(monkeypatch, SMALL_STORE)
+
+    assert result == {
+        "matching_products": 4,
+        "in_stock": 2,
+        "out_of_stock": 2,
+        "stock_read_minutes_ago": 0,
+        "page": 1,
+        "total_pages": 1,
+        "products": [
+            {"product_id": 2, "name": "CABO FLEX 2,5MM", "code": "", "available_stock": 120.5},
+            {"product_id": 4, "name": "DISJUNTOR 2P 20A", "code": "", "available_stock": 4},
+        ],
+    }
+
+
+def test_out_of_stock_means_zero_or_negative(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A negative balance (sold or reserved beyond what is on the shelf) is out of stock too."""
+    result = list_stock(monkeypatch, SMALL_STORE, stock_filter="out_of_stock")
+
+    assert [listed["product_id"] for listed in result["products"]] == [3, 1]
+
+
+def test_words_narrow_the_list_and_the_counts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Matched like a search: here only the two breakers count."""
+    result = list_stock(monkeypatch, SMALL_STORE, words="disjuntor", stock_filter="all")
+
+    assert (result["matching_products"], result["in_stock"], result["out_of_stock"]) == (2, 1, 1)
+    assert [listed["product_id"] for listed in result["products"]] == [3, 4]
+
+
+def test_a_long_list_comes_in_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each page holds STOCK_LIST_PAGE_SIZE in name order; only a page with more after it carries the note."""
+    big_store = [stocked(number, f"PRODUTO {number:03d}", stock="1") for number in range(1, 2 * STOCK_LIST_PAGE_SIZE + 21)]
+
+    second_page = list_stock(monkeypatch, big_store, page=2)
+    last_page = list_stock(monkeypatch, big_store, page=3)
+
+    assert second_page["total_pages"] == 3
+    assert second_page["products"][0]["product_id"] == STOCK_LIST_PAGE_SIZE + 1
+    assert "note" in second_page
+    assert len(last_page["products"]) == 20
+    assert "note" not in last_page
+
+
+def test_a_page_past_the_end_says_which_is_the_last(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The LLM can correct itself."""
+    with pytest.raises(ToolError, match="the last one is 1"):
+        list_stock(monkeypatch, SMALL_STORE, page=2)
 
 
 def test_details_of_an_unknown_product_say_so(monkeypatch: pytest.MonkeyPatch) -> None:

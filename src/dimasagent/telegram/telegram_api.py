@@ -1,10 +1,10 @@
-"""Talk to the Telegram Bot API: wait for updates (long polling) and send messages.
+"""Talk to the Telegram Bot API: wait for updates (long polling), send messages, download what people send.
 
 Long polling: getUpdates stays open until a message arrives or POLL_TIMEOUT_SECONDS
 pass, so the bot hears messages within a second without opening any port.
-The bot token goes inside every URL (/bot<token>/method), so no URL is ever put in
-an error: errors name only the method. main.py silences the httpx logger, which
-prints URLs.
+The bot token goes inside every URL (/bot<token>/method, and /file/bot<token>/path
+for downloads), so no URL is ever put in an error: errors name only what failed.
+main.py silences the httpx logger, which prints URLs.
 """
 
 from typing import Any
@@ -14,12 +14,15 @@ import httpx
 from dimasagent.settings import TelegramSettings
 
 TELEGRAM_API_URL = "https://api.telegram.org"
+TELEGRAM_FILE_URL = "https://api.telegram.org/file"
 POLL_TIMEOUT_SECONDS = 50
 # The HTTP timeout must outlast the long poll, or every quiet poll would end as an error.
 REQUEST_TIMEOUT_SECONDS = POLL_TIMEOUT_SECONDS + 10
 # Telegram refuses longer messages.
 MAX_MESSAGE_LENGTH = 4096
 ERROR_DESCRIPTION_PREVIEW_LENGTH = 200
+# A file of a few MB downloads in seconds; this only ends a download that got stuck.
+DOWNLOAD_TIMEOUT_SECONDS = 60
 
 
 class TelegramRequestError(RuntimeError):
@@ -49,6 +52,20 @@ def send_message(settings: TelegramSettings, chat_id: int, text: str) -> None:
 def send_typing(settings: TelegramSettings, chat_id: int) -> None:
     """Show "typing..." in the chat while the answer is being prepared."""
     call(settings, "sendChatAction", {"chat_id": chat_id, "action": "typing"})
+
+
+def download_file(settings: TelegramSettings, file_id: str) -> bytes:
+    """Download a file a person sent: ask Telegram where it is kept, then fetch it."""
+    file_info = call(settings, "getFile", {"file_id": file_id})
+    url = f"{TELEGRAM_FILE_URL}/bot{settings.bot_token.get_secret_value()}/{file_info['file_path']}"
+    try:
+        response = httpx.get(url, timeout=DOWNLOAD_TIMEOUT_SECONDS)
+    except httpx.HTTPError as network_error:
+        # from None: the original exception may carry the URL, and the URL carries the token.
+        raise TelegramRequestError(f"Telegram unreachable on a file download: {type(network_error).__name__}") from None
+    if response.is_error:
+        raise TelegramRequestError(f"Telegram answered a file download with {response.status_code}")
+    return response.content
 
 
 def split_text(text: str, max_length: int) -> list[str]:

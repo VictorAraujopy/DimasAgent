@@ -4,8 +4,8 @@ import httpx
 import pytest
 
 from dimasagent.telegram import telegram_api
-from dimasagent.telegram.telegram_api import TelegramRequestError, get_updates, send_message, split_text
-from dimasagent.telegram.update_schema import incoming_message_from
+from dimasagent.telegram.telegram_api import TelegramRequestError, download_file, get_updates, send_message, split_text
+from dimasagent.telegram.update_schema import SentFile, incoming_message_from
 from fake_settings import FAKE_BOT_TOKEN, telegram_settings
 
 
@@ -128,3 +128,61 @@ def test_a_group_message_is_marked_as_not_private() -> None:
 def test_an_update_without_a_message_is_skipped() -> None:
     """Other kinds of update (edits, channel posts) carry no message from a person."""
     assert incoming_message_from({"update_id": 5, "edited_message": {}}) is None
+
+
+def test_a_photo_brings_its_largest_size_and_its_caption_as_text() -> None:
+    """Telegram sends each photo in several sizes, smallest first."""
+    photo_message = private_text(None) | {
+        "caption": "que peca e essa?",
+        "photo": [{"file_id": "small", "file_size": 900}, {"file_id": "large", "file_size": 90_000}],
+    }
+
+    message = incoming_message_from(update_with(photo_message))
+
+    assert message is not None
+    assert message.text == "que peca e essa?"
+    assert message.sent_file == SentFile(file_id="large", file_name="", mime_type="image/jpeg", file_size=90_000)
+
+
+def test_a_document_brings_its_name_type_and_size() -> None:
+    """Without a caption, the message has no text."""
+    document = {"file_id": "doc-1", "file_name": "orcamento.pdf", "mime_type": "application/pdf", "file_size": 2048}
+
+    message = incoming_message_from(update_with(private_text(None) | {"document": document}))
+
+    assert message is not None
+    assert message.text is None
+    assert message.sent_file == SentFile(file_id="doc-1", file_name="orcamento.pdf", mime_type="application/pdf", file_size=2048)
+
+
+def test_a_file_is_found_by_its_id_then_downloaded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """getFile says where the file is kept; the download comes from there."""
+    found_file = httpx.Response(200, json={"ok": True, "result": {"file_path": "documents/file_7.pdf"}})
+    fake_telegram = use_fake_telegram(monkeypatch, found_file)
+    downloaded_urls: list[str] = []
+
+    def fake_get(url: str, timeout: float) -> httpx.Response:
+        downloaded_urls.append(url)
+        return httpx.Response(200, content=b"conteudo do pdf")
+
+    monkeypatch.setattr(telegram_api.httpx, "get", fake_get)
+
+    assert download_file(telegram_settings(), "file-7") == b"conteudo do pdf"
+    assert fake_telegram.requests == [("getFile", {"file_id": "file-7"})]
+    assert downloaded_urls == [f"https://api.telegram.org/file/bot{FAKE_BOT_TOKEN}/documents/file_7.pdf"]
+
+
+def test_a_failed_download_never_shows_the_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The download URL carries the token: the error names only what failed, and drops the original exception."""
+    use_fake_telegram(monkeypatch, httpx.Response(200, json={"ok": True, "result": {"file_path": "photos/file_1.jpg"}}))
+
+    def failing_get(url: str, timeout: float) -> httpx.Response:
+        raise httpx.ConnectError(f"could not reach {url}")
+
+    monkeypatch.setattr(telegram_api.httpx, "get", failing_get)
+
+    with pytest.raises(TelegramRequestError) as raised:
+        download_file(telegram_settings(), "file-1")
+
+    assert FAKE_BOT_TOKEN not in str(raised.value)
+    assert raised.value.__cause__ is None

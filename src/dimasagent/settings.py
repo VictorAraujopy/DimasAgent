@@ -21,6 +21,11 @@ MESSAGES_PER_PERSON_PER_MINUTE = 10
 # A question rarely needs more than a search, a second search and a detail before the answer.
 MAX_LLM_ROUNDS_PER_MESSAGE = 6
 TICKETS_PER_PERSON_PER_DAY = 5
+# Files a person sends; Telegram lets a bot download up to 20 MB. A photo arrives shrunk by Telegram (well
+# under 1 MB); an image sent as a file can be far bigger, and it travels to the LLM a third bigger, as base64.
+MAX_IMAGE_MEGABYTES = 5
+# A quote or an invoice has a few hundred KB; a bigger PDF is mostly pictures, with little text to read.
+MAX_PDF_MEGABYTES = 10
 
 
 class LlmSettings(BaseModel):

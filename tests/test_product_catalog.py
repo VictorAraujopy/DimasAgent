@@ -59,6 +59,17 @@ def test_a_query_without_words_finds_nothing(bling_reads: FakeBlingReads) -> Non
     assert catalog.search(" - ") == []
 
 
+def test_every_product_reads_the_catalog_once_in_name_order(bling_reads: FakeBlingReads) -> None:
+    """The stock list starts from here."""
+    catalog = ProductCatalog(bling_settings())
+
+    catalog.every_product()
+    products = catalog.every_product()
+
+    assert [listed.product_id for listed in products] == [1, 2, 3]
+    assert bling_reads.read_count == 1
+
+
 def test_a_fresh_catalog_is_not_read_again(bling_reads: FakeBlingReads) -> None:
     """Refreshing right after a read costs no request."""
     catalog = ProductCatalog(bling_settings())

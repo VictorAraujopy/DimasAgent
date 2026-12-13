@@ -4,17 +4,20 @@ from datetime import timedelta
 
 import pytest
 
+from dimasagent.attachments.attachment_reader import AttachmentRefusedError
+from dimasagent.attachments.attachment_schema import MessageForAgent
 from dimasagent.bling.product_catalog import ProductCatalog
 from dimasagent.bot import telegram_bot
 from dimasagent.bot.rate_limiter import RateLimiter
-from dimasagent.bot.telegram_bot import GREETING_TEXT, ONLY_TEXT_TEXT, SLOW_DOWN_TEXT, TROUBLE_TEXT, TelegramBot
+from dimasagent.bot.telegram_bot import GREETING_TEXT, SLOW_DOWN_TEXT, TROUBLE_TEXT, UNSUPPORTED_MESSAGE_TEXT, TelegramBot
 from dimasagent.llm.openrouter_client import AllModelsFailedError
-from dimasagent.telegram.update_schema import IncomingMessage
+from dimasagent.telegram.update_schema import IncomingMessage, SentFile
 from dimasagent.tools.tool_schema import Requester
 from fake_settings import bling_settings, telegram_settings
 
 ALLOWED_USER = 111
 STRANGER = 999
+PHOTO = SentFile(file_id="photo-1", file_name="", mime_type="image/jpeg", file_size=1000)
 
 
 class FakeAgent:
@@ -23,11 +26,13 @@ class FakeAgent:
     def __init__(self, error: Exception | None = None) -> None:
         self.error = error
         self.questions: list[str] = []
+        self.images: list[tuple[str, ...]] = []
         self.forgotten_chats: list[int] = []
 
-    def answer(self, chat_id: int, requester: Requester, text: str) -> str:
-        """Record the question and answer it, or raise."""
+    def answer(self, chat_id: int, requester: Requester, text: str, image_data_urls: tuple[str, ...] = ()) -> str:
+        """Record the question and its images, then answer it, or raise."""
         self.questions.append(text)
+        self.images.append(image_data_urls)
         if self.error is not None:
             raise self.error
         return "resposta do agente"
@@ -46,9 +51,11 @@ def sent_texts(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return texts
 
 
-def message(text: str | None, user_id: int = ALLOWED_USER, private: bool = True) -> IncomingMessage:
-    """An incoming message from the given person."""
-    return IncomingMessage(chat_id=user_id, is_private_chat=private, user_id=user_id, user_name="Ana", text=text)
+def message(text: str | None, user_id: int = ALLOWED_USER, private: bool = True, sent_file: SentFile | None = None) -> IncomingMessage:
+    """An incoming message from the given person, with an optional photo or document."""
+    return IncomingMessage(
+        chat_id=user_id, is_private_chat=private, user_id=user_id, user_name="Ana", text=text, sent_file=sent_file
+    )
 
 
 def bot_with(agent: FakeAgent, messages_per_minute: int = 10) -> TelegramBot:
@@ -97,11 +104,42 @@ def test_start_and_novo_begin_a_new_conversation(sent_texts: list[str]) -> None:
     assert agent.questions == []
 
 
-def test_a_photo_gets_a_notice(sent_texts: list[str]) -> None:
-    """Only text is understood for now."""
-    bot_with(FakeAgent()).answer_message(message(None))
+def test_a_sticker_or_voice_gets_told_what_is_understood(sent_texts: list[str]) -> None:
+    """No text and no photo or document: the agent is not called."""
+    agent = FakeAgent()
 
-    assert sent_texts == [ONLY_TEXT_TEXT]
+    bot_with(agent).answer_message(message(None))
+
+    assert sent_texts == [UNSUPPORTED_MESSAGE_TEXT]
+    assert agent.questions == []
+
+
+def test_a_photo_reaches_the_agent_as_an_image(sent_texts: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """What the attachment reader returns is what the agent gets."""
+    read_photo = MessageForAgent(text="que peca e essa?", image_data_urls=("data:image/jpeg;base64,AAAA",))
+    monkeypatch.setattr(telegram_bot, "message_for_agent", lambda settings, incoming: read_photo)
+    agent = FakeAgent()
+
+    bot_with(agent).answer_message(message("que peca e essa?", sent_file=PHOTO))
+
+    assert agent.questions == ["que peca e essa?"]
+    assert agent.images == [("data:image/jpeg;base64,AAAA",)]
+    assert sent_texts == ["resposta do agente"]
+
+
+def test_a_refused_file_gets_the_reason_and_costs_no_llm(sent_texts: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """The refusal is the answer, and the agent is not called."""
+
+    def refuse(settings: object, incoming: IncomingMessage) -> MessageForAgent:
+        raise AttachmentRefusedError("Esse tipo de arquivo eu ainda não leio.")
+
+    monkeypatch.setattr(telegram_bot, "message_for_agent", refuse)
+    agent = FakeAgent()
+
+    bot_with(agent).answer_message(message(None, sent_file=PHOTO))
+
+    assert sent_texts == ["Esse tipo de arquivo eu ainda não leio."]
+    assert agent.questions == []
 
 
 def test_too_many_messages_get_asked_to_slow_down(sent_texts: list[str]) -> None:

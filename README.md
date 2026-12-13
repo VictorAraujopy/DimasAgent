@@ -5,20 +5,22 @@ Dimas is a Telegram assistant for the team of an electrical supply store. The st
 ## How it works
 
 ```
-Telegram (long polling) → access check → agent: memory + LLM ⇄ tools → Telegram
+Telegram (long polling) → access check → photo or PDF read → agent: memory + LLM ⇄ tools → Telegram
 ```
 
 1. **Waiting for messages:** the bot asks Telegram for new messages with long polling: the request stays open until a message arrives, so nothing listens on a port and no public URL is needed.
 2. **Access:** only the Telegram users in an allowlist, in a private chat with the bot, get an answer. Anyone else is ignored, without an LLM call, and logged with their user id.
 3. **The agent:** the LLM (through OpenRouter) gets the standing instructions, the chat's recent turns and the new message. It may call tools, see their results and call more, up to 6 rounds, before writing the answer.
-4. **Memory:** each chat keeps its recent turns up to a token limit; past it, the oldest whole turns are dropped (a tool result without the call that asked for it is refused by the API).
-5. **Catalog:** the store's active products are kept in memory and read again every 30 minutes, between two polls. They are only used to find products: price and stock are read fresh from Bling for every answer.
+4. **Photos and PDFs:** a photo goes to the LLM as an image (both models read images). A PDF has its text extracted on the bot's own machine (pypdf) and goes as text, cut at 12,000 characters; a scanned PDF, with only pictures inside, gets a reply asking for photos of the pages instead. Any other file gets a short refusal, with no LLM call.
+5. **Memory:** each chat keeps its recent turns up to a token limit; past it, the oldest whole turns are dropped (a tool result without the call that asked for it is refused by the API). An image is not kept: memory holds a note in its place. Kept, it would cost its tokens again with every later message, and its base64 text, counted by characters, would push every older turn out. A PDF's text is kept like any other text, so later questions about it still work.
+6. **Catalog:** the store's active products are kept in memory and read again every 30 minutes, between two polls. A search uses them only to find products, then reads price and stock fresh from Bling; the stock list (`list_stock`) uses the stock read with the catalog.
 
 ## Tools
 
 | Tool | What it does |
 |---|---|
-| `search_products` | Finds active products by words of the name, brand or code. Every typed word must start a word of the product, in any order, ignoring accents, case and punctuation: `disj 20a` finds `DISJUNTOR 1P 20A C`, and `20a` does not find `120A`. Returns the first 15 with their current price and available stock. |
+| `search_products` | Finds active products by words of the name, brand or code. Every typed word must start a word of the product, in any order, ignoring accents, case and punctuation: `disj 20a` finds `DISJUNTOR 1P 20A C`, and `20a` does not find `120A`. Returns 15 per page, each with its current price and available stock. |
+| `list_stock` | Lists active products by stock (in stock, out of stock, or all), optionally only those with some words matched like in the search, 50 per page in name order, with how many are in and out of stock. Reads the catalog in memory (at most 30 minutes old), so it costs no request to Bling; no prices, since those may be old there. |
 | `get_product_details` | Every detail of one product: price, unit, brand, barcode, descriptions, NCM, available, physical and minimum stock, and where it is kept. |
 | `open_ticket` | Opens an issue for the developer, signed with who asked. Only after the person confirms the title and description. Optional: off when no GitHub token is set. |
 
@@ -29,6 +31,7 @@ Bling's own name filter only matches the start of the whole name (`20A` or a bra
 - **Allowlist:** only listed Telegram users, in private chats (in a group, others would read prices and stock). An empty list means nobody.
 - **Read-only ERP:** GET requests only, through the bot's own private Bling app, which asks only for the two view scopes (products and stock). The tokens live in `data/bling/`, readable by their owner only and never committed.
 - **No retention at the LLM:** every request demands a zero data retention (ZDR) provider running the model at bf16 or fp8 and accepting tools. Only the configured models are used.
+- **Photos and PDFs:** a photo goes to the LLM provider, under the same zero data retention rule. A PDF never leaves the machine whole: its text is extracted locally and only the text goes. Images over 5 MB and PDFs over 10 MB are refused, before downloading when Telegram tells the size.
 - **Purchase data stays out:** cost price, purchase price and supplier never reach the LLM.
 - **Tickets without names:** the issues may be public, so a ticket carries only the problem. Who asked for it goes to the local log, and the instructions forbid anyone's name or personal data in a ticket. The GitHub token is fine-grained, limited to Issues on that one repository.
 - **Bot token never logged:** it travels inside the Telegram API URL, so the HTTP client's URL logging is off and Telegram errors name only the method.
@@ -125,7 +128,8 @@ src/dimasagent/        what the container runs
   llm/                   OpenRouter: messages, replies, client with model fallback
   bling/                 Bling: tokens, GET requests, catalog in memory, word search
   github/                issues
-  telegram/              Bot API: long polling, sending, incoming message shape
+  telegram/              Bot API: long polling, sending, downloading files, incoming message shape
+  attachments/           what people send: a photo becomes an image for the LLM, a PDF becomes text (extraction)
   tools/                 what the LLM may call, and the toolbox that validates and runs each call
   agent/                 instructions (shared, plus an optional part per person), memory per chat, LLM ⇄ tools loop
 scripts/               development tools

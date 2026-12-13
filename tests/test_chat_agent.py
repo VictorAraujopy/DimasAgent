@@ -4,7 +4,7 @@ import pytest
 from pydantic import BaseModel
 
 from dimasagent.agent import chat_agent
-from dimasagent.agent.chat_agent import EMPTY_ANSWER_TEXT, GAVE_UP_TEXT, ChatAgent
+from dimasagent.agent.chat_agent import EMPTY_ANSWER_TEXT, GAVE_UP_TEXT, IMAGE_NOT_KEPT_NOTE, ChatAgent
 from dimasagent.agent.memory import ConversationMemory
 from dimasagent.agent.system_prompt import PERSON_SECTION_TITLE, SYSTEM_PROMPT
 from dimasagent.llm.reply_schema import AssistantReply, ToolCall
@@ -120,3 +120,19 @@ def test_the_instructions_carry_the_part_written_for_the_person_who_wrote(monkey
     other_person_instructions = scripted_llm.conversations[1][0]["content"]
     assert first_person_instructions == f"{SYSTEM_PROMPT}\n\n{PERSON_SECTION_TITLE}\nThe person in this chat is the developer."
     assert other_person_instructions == SYSTEM_PROMPT
+
+
+def test_an_image_is_seen_in_its_turn_but_memory_keeps_only_a_note(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sent again with every later message, the image would cost its tokens every time."""
+    agent, scripted_llm = agent_with(monkeypatch, [text_reply("É um disjuntor 2P."), text_reply("De nada!")])
+
+    agent.answer(CHAT_ID, REQUESTER, "que peca e essa?", ("data:image/jpeg;base64,AAAA",))
+    agent.answer(CHAT_ID, REQUESTER, "valeu")
+
+    question_with_image = scripted_llm.conversations[0][-1]["content"]
+    remembered_question = scripted_llm.conversations[1][1]["content"]
+    assert question_with_image == [
+        {"type": "text", "text": "que peca e essa?"},
+        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AAAA"}},
+    ]
+    assert remembered_question == f"que peca e essa?\n{IMAGE_NOT_KEPT_NOTE}"
