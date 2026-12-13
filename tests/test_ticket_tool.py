@@ -13,7 +13,7 @@ from dimasagent.tools.ticket_tool import OpenTicketArguments, OpenTicketTool
 from dimasagent.tools.tool_schema import Requester, ToolError
 from fake_settings import github_settings
 
-REQUESTER = Requester(user_id=111, name="Ana")
+REQUESTER = Requester(user_id=111, name="Ana", chat_id=111)
 ARGUMENTS = OpenTicketArguments(title="Preço errado", description="O preço do produto X veio errado.")
 
 

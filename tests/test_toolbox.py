@@ -8,7 +8,7 @@ from dimasagent.llm.reply_schema import ToolCall
 from dimasagent.tools.tool_schema import Requester, Tool, ToolError
 from dimasagent.tools.toolbox import Toolbox
 
-REQUESTER = Requester(user_id=111, name="Teste")
+REQUESTER = Requester(user_id=111, name="Teste", chat_id=111)
 
 
 class EchoArguments(BaseModel):

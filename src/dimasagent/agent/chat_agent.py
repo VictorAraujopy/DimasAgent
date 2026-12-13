@@ -1,13 +1,17 @@
 """Answer one message: the LLM may call tools first, then writes the answer.
 
-Each round sends the instructions, the chat's memory and the turn so far to the
-LLM. When it asks for tools, they run and their results join the turn for the
-next round; when it answers with text, the whole turn is remembered. A turn that
+Each round sends the instructions, the chat's current conversation (see memory)
+and the turn so far to the LLM. When it asks for tools, they run and their
+results join the turn for the next round; when it answers with text, the whole
+turn is saved. A turn that
 fails halfway is not remembered, so the memory never holds half a conversation.
 Images are seen only in the turn they came with; memory keeps a note in their
 place. Kept, an image would cost its tokens again with every later message, and
 its base64 text, hundreds of thousands of characters, would make the memory's
 size estimate push out every older turn. A PDF's text is kept like any text.
+Tool results are kept only in their own turn too: memory keeps the call and a
+note in place of the result, so later messages read prices and stock again
+instead of reusing old ones, and carry far fewer tokens.
 """
 
 import logging
@@ -26,6 +30,7 @@ LOGGER = logging.getLogger(__name__)
 GAVE_UP_TEXT = "Não consegui terminar essa consulta. Pode reformular ou dividir em perguntas menores?"
 EMPTY_ANSWER_TEXT = "Não consegui formular uma resposta agora. Pode perguntar de novo?"
 IMAGE_NOT_KEPT_NOTE = "[The person sent a photo with this message. You saw it when you answered; it is no longer attached.]"
+TOOL_RESULT_NOT_KEPT_NOTE = "[Result left out of the memory: call the tool again for current data.]"
 
 
 class ChatAgent:
@@ -59,12 +64,11 @@ class ChatAgent:
         return GAVE_UP_TEXT
 
     def remember(self, chat_id: int, turn: Turn, text: str, image_data_urls: tuple[str, ...]) -> None:
-        """Keep the finished turn in the chat's memory; images are not kept, only a note that they were there."""
-        if not image_data_urls:
-            self.memory.add_turn(chat_id, turn)
-            return
-        question_without_images = user_message(f"{text}\n{IMAGE_NOT_KEPT_NOTE}".strip())
-        self.memory.add_turn(chat_id, [question_without_images, *turn[1:]])
+        """Keep the finished turn in the chat's memory, with notes in place of its images and tool results."""
+        remembered_turn = [message_to_remember(message) for message in turn]
+        if image_data_urls:
+            remembered_turn[0] = user_message(f"{text}\n{IMAGE_NOT_KEPT_NOTE}".strip())
+        self.memory.add_turn(chat_id, remembered_turn)
 
     def conversation_with(self, chat_id: int, requester: Requester, turn: Turn) -> list[ChatMessage]:
         """Return the instructions for this person, then the chat's memory, then the turn so far."""
@@ -79,6 +83,13 @@ class ChatAgent:
             tool_results.append(tool_result_message(tool_call.call_id, result_text))
         return tool_results
 
-    def forget(self, chat_id: int) -> None:
-        """Start a new conversation in this chat."""
-        self.memory.forget(chat_id)
+    def start_new_conversation(self, chat_id: int) -> None:
+        """End the chat's current conversation, so the next message starts a new one."""
+        self.memory.end_conversation(chat_id)
+
+
+def message_to_remember(message: ChatMessage) -> ChatMessage:
+    """Return the message as memory keeps it: a tool result gives way to a note, tied to the same call."""
+    if message["role"] != "tool":
+        return message
+    return tool_result_message(message["tool_call_id"], TOOL_RESULT_NOT_KEPT_NOTE)

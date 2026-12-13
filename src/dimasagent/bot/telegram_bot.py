@@ -97,7 +97,7 @@ class TelegramBot:
         if message.text is None and message.sent_file is None:
             reply_text = UNSUPPORTED_MESSAGE_TEXT
         elif is_new_conversation_command(message.text):
-            self.agent.forget(message.chat_id)
+            self.agent.start_new_conversation(message.chat_id)
             reply_text = GREETING_TEXT
         elif not self.message_limiter.allow(message.user_id):
             reply_text = SLOW_DOWN_TEXT
@@ -112,7 +112,7 @@ class TelegramBot:
     def ask_agent(self, message: IncomingMessage) -> str:
         """Read what the person sent and return the agent's answer; any failure becomes a short reply instead of silence."""
         send_typing(self.telegram_settings, message.chat_id)
-        requester = Requester(user_id=message.user_id, name=message.user_name)
+        requester = Requester(user_id=message.user_id, name=message.user_name, chat_id=message.chat_id)
         try:
             agent_input = message_for_agent(self.telegram_settings, message)
             return self.agent.answer(message.chat_id, requester, agent_input.text, agent_input.image_data_urls)

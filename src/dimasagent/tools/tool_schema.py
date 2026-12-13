@@ -11,12 +11,13 @@ from pydantic import BaseModel, ConfigDict
 
 
 class Requester(BaseModel):
-    """The person whose message led the LLM to call a tool."""
+    """The person whose message led the LLM to call a tool, and the chat they wrote in."""
 
     model_config = ConfigDict(frozen=True)
 
     user_id: int
     name: str
+    chat_id: int
 
 
 class ToolError(RuntimeError):

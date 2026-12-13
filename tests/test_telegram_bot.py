@@ -27,7 +27,7 @@ class FakeAgent:
         self.error = error
         self.questions: list[str] = []
         self.images: list[tuple[str, ...]] = []
-        self.forgotten_chats: list[int] = []
+        self.restarted_chats: list[int] = []
 
     def answer(self, chat_id: int, requester: Requester, text: str, image_data_urls: tuple[str, ...] = ()) -> str:
         """Record the question and its images, then answer it, or raise."""
@@ -37,9 +37,9 @@ class FakeAgent:
             raise self.error
         return "resposta do agente"
 
-    def forget(self, chat_id: int) -> None:
+    def start_new_conversation(self, chat_id: int) -> None:
         """Record that the chat started over."""
-        self.forgotten_chats.append(chat_id)
+        self.restarted_chats.append(chat_id)
 
 
 @pytest.fixture
@@ -92,14 +92,14 @@ def test_an_allowed_person_in_a_group_is_ignored(sent_texts: list[str]) -> None:
 
 
 def test_start_and_novo_begin_a_new_conversation(sent_texts: list[str]) -> None:
-    """Both commands clear the chat's memory and greet."""
+    """Both commands start a new conversation and greet."""
     agent = FakeAgent()
     bot = bot_with(agent)
 
     bot.answer_message(message("/start"))
     bot.answer_message(message("/novo"))
 
-    assert agent.forgotten_chats == [ALLOWED_USER, ALLOWED_USER]
+    assert agent.restarted_chats == [ALLOWED_USER, ALLOWED_USER]
     assert sent_texts == [GREETING_TEXT, GREETING_TEXT]
     assert agent.questions == []
 

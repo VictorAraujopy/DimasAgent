@@ -25,7 +25,7 @@ from dimasagent.tools.product_tools import (
 from dimasagent.tools.tool_schema import Requester, ToolError
 from fake_settings import bling_settings
 
-REQUESTER = Requester(user_id=111, name="Teste")
+REQUESTER = Requester(user_id=111, name="Teste", chat_id=111)
 
 
 def product(product_id: int, price: str = "1", stock: str = "0") -> ProductSummary:

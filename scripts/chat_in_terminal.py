@@ -7,6 +7,7 @@ Usage, from the project root: uv run python scripts/chat_in_terminal.py
 """
 
 import logging
+from pathlib import Path
 
 from dimasagent.agent.chat_agent import ChatAgent
 from dimasagent.bling.product_catalog import ProductCatalog
@@ -18,6 +19,8 @@ from dimasagent.tools.tool_schema import Requester
 TERMINAL_CHAT_ID = 0
 TERMINAL_USER_ID = 0
 NEW_CONVERSATION_COMMAND = "/novo"
+# Its own file: terminal tests stay out of the team's history, and never share a file with the running bot.
+TERMINAL_MEMORY_FILE = Path("data/memory/terminal.db")
 
 
 def main() -> None:
@@ -26,24 +29,24 @@ def main() -> None:
     logging.getLogger("dimasagent").setLevel(logging.INFO)
     bling_settings = load_settings(BlingSettings)
     catalog = ProductCatalog(bling_settings)
-    agent = build_agent(load_settings(LlmSettings), bling_settings, load_github_settings_if_set(), catalog)
+    agent = build_agent(load_settings(LlmSettings), bling_settings, load_github_settings_if_set(), catalog, TERMINAL_MEMORY_FILE)
     print("Lendo o catálogo do Bling (uns 30 s)...")
     catalog.refresh_if_old()
-    print(f"Pronto: {len(catalog.products)} produtos. Escreva (Ctrl+D sai, {NEW_CONVERSATION_COMMAND} esquece a conversa).")
+    print(f"Pronto: {len(catalog.products)} produtos. Escreva (Ctrl+D sai, {NEW_CONVERSATION_COMMAND} começa outra conversa).")
     chat_until_end_of_input(agent)
 
 
 def chat_until_end_of_input(agent: ChatAgent) -> None:
     """Read a line, print Dimas's answer, and repeat until the input ends."""
-    requester = Requester(user_id=TERMINAL_USER_ID, name="terminal")
+    requester = Requester(user_id=TERMINAL_USER_ID, name="terminal", chat_id=TERMINAL_CHAT_ID)
     while True:
         try:
             text = input("\nvocê: ").strip()
         except EOFError:
             return
         if text == NEW_CONVERSATION_COMMAND:
-            agent.forget(TERMINAL_CHAT_ID)
-            print("(conversa esquecida)")
+            agent.start_new_conversation(TERMINAL_CHAT_ID)
+            print("(conversa nova)")
         elif text:
             print(f"dimas: {agent.answer(TERMINAL_CHAT_ID, requester, text)}")
 
