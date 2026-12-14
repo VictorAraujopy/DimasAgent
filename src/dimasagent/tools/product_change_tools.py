@@ -17,14 +17,12 @@ sends the person a spreadsheet of what was deleted, as Bling had it, built in
 memory and never written to disk.
 """
 
-import io
 import logging
 from abc import abstractmethod
 from decimal import Decimal
 from typing import Annotated
 
 from openpyxl import Workbook
-from openpyxl.worksheet.worksheet import Worksheet
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from dimasagent.agent.memory import ConversationMemory, Turn
@@ -35,6 +33,7 @@ from dimasagent.bling.product_reader import find_existing_product, read_current_
 from dimasagent.bling.product_schema import CurrentProduct, Dimensions, NewProduct, ProductFields
 from dimasagent.bling.product_writer import create_product, delete_product, update_product
 from dimasagent.settings import BlingSettings, TelegramSettings
+from dimasagent.spreadsheet import workbook_bytes, write_row
 from dimasagent.telegram.telegram_api import TelegramRequestError, send_document
 from dimasagent.tools.product_tools import brazilian_price, json_number, reporting_bling_failures
 from dimasagent.tools.tool_schema import Requester, Tool, ToolError
@@ -467,17 +466,7 @@ def spreadsheet_of(deleted_products: list[CurrentProduct]) -> bytes:
     for row_number, product in enumerate(deleted_products, start=2):
         field_values = [cell_value(field_name, getattr(product.fields, field_name)) for field_name in FIELD_LABELS]
         write_row(sheet, row_number, [product.product_id, *field_values])
-    file_in_memory = io.BytesIO()
-    workbook.save(file_in_memory)
-    return file_in_memory.getvalue()
-
-
-def write_row(sheet: Worksheet, row_number: int, values: list) -> None:
-    """Write one row; text is marked as text, so a name starting with "=" never becomes a formula."""
-    for column_number, value in enumerate(values, start=1):
-        cell = sheet.cell(row=row_number, column=column_number, value=value)
-        if isinstance(value, str):
-            cell.data_type = "s"
+    return workbook_bytes(workbook)
 
 
 def cell_value(field_name: str, value: object) -> object:

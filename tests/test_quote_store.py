@@ -61,16 +61,14 @@ def test_a_quote_is_read_only_after_delivery_and_only_in_its_chat(tmp_path: Path
     assert store.delivered_quotes(OTHER_CHAT_ID) == []
 
 
-def test_a_delivered_quote_is_still_to_send_until_its_sources_go(tmp_path: Path) -> None:
-    """Delivered once the PDF went, so the tools see it; the sources may still be missing."""
+def test_a_delivered_quote_is_no_longer_to_send(tmp_path: Path) -> None:
+    """Its message reached the chat: the next loop leaves it alone."""
     store = store_in(tmp_path)
     quote_number = store.add(invented_handoff(), RECIPIENT_CHAT_ID)
-    assert [stored.delivered for stored in store.quotes_to_send()] == [False]
+    assert [stored.number for stored in store.quotes_to_send()] == [quote_number]
 
     store.mark_delivered(quote_number)
-    assert [stored.delivered for stored in store.quotes_to_send()] == [True]
 
-    store.mark_sources_sent(quote_number)
     assert store.quotes_to_send() == []
 
 

@@ -109,7 +109,6 @@ def stored_quote(quote: Quote | None = None, number: int = 1, revision: int = 1,
         number=number,
         email=invented_email(subject=subject),
         chat_id=RECIPIENT_CHAT_ID,
-        delivered=True,
         revision=revision,
         quote=quote if quote is not None else invented_quote(),
     )
@@ -118,22 +117,23 @@ def stored_quote(quote: Quote | None = None, number: int = 1, revision: int = 1,
 class FakeSender:
     """Stands in for QuoteSender: records what would be sent; each failure given is raised by one send of its kind, in order."""
 
-    def __init__(self, pdf_failures: list[Exception] | None = None, sources_failures: list[Exception] | None = None) -> None:
+    def __init__(self, delivery_failures: list[Exception] | None = None, pdf_failures: list[Exception] | None = None) -> None:
+        """Fail the first sends of each kind with these errors, in order."""
+        self.delivery_failures = list(delivery_failures or [])
         self.pdf_failures = list(pdf_failures or [])
-        self.sources_failures = list(sources_failures or [])
         self.sent: list[tuple[str, int, str]] = []
+
+    def send_delivery(self, chat_id: int, stored: StoredQuote) -> None:
+        """Record which quote went out in a new quote's message, or fail like Telegram would."""
+        if self.delivery_failures:
+            raise self.delivery_failures.pop(0)
+        self.sent.append(("delivery", chat_id, quote_label(stored)))
 
     def send_pdf(self, chat_id: int, stored: StoredQuote, caption_html: str) -> None:
         """Record the PDF's quote name and caption, or fail like Telegram would."""
         if self.pdf_failures:
             raise self.pdf_failures.pop(0)
         self.sent.append(("pdf", chat_id, f"{quote_label(stored)} | {caption_html}"))
-
-    def send_sources(self, chat_id: int, stored: StoredQuote) -> None:
-        """Record that the sources of this quote were sent, or fail like Telegram would."""
-        if self.sources_failures:
-            raise self.sources_failures.pop(0)
-        self.sent.append(("sources", chat_id, quote_label(stored)))
 
     def send_text(self, chat_id: int, text: str) -> None:
         """Record a plain text."""

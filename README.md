@@ -1,12 +1,12 @@
 # DimasAgent
 
-Dimas is a Telegram assistant for the team of an electrical supply store. The staff ask in plain Portuguese about products, prices and stock, or send a photo or a PDF such as a quote, and Dimas looks everything up in the store's ERP (Bling) before answering. It can also create, change and delete products in Bling, always after the person answers "sim" to the list of what will change, list the stock by filter, and open a ticket for the developer, as a GitHub issue. It also delivers the customer quotes that BudgetAgent, the store's quote agent, builds from e-mails: the PDF goes to one person, who can then ask Dimas to read the quote or change it.
+Dimas is a Telegram assistant for the team of an electrical supply store. The staff ask in plain Portuguese about products, prices and stock, or send a photo or a PDF such as a quote, and Dimas looks everything up in the store's ERP (Bling) before answering. It can also create, change and delete products in Bling, always after the person answers "sim" to the list of what will change, list the stock by filter, and open a ticket for the developer, as a GitHub issue. It also delivers the customer quotes that BudgetAgent, the store's quote agent, builds from e-mails: the PDF, with a spreadsheet of where its online prices were seen, goes to one person, who can then ask Dimas to read the quote or change it.
 
 ## How it works
 
 ```
 Telegram (long polling) → access check → photo or PDF read → agent: memory + LLM ⇄ tools → Telegram
-between polls: BudgetAgent's quote files → quote store → PDF + sources → Telegram
+between polls: BudgetAgent's quote files → quote store → PDF + spreadsheet of sources, in one message → Telegram
 ```
 
 1. **Waiting for messages:** the bot asks Telegram for new messages with long polling: the request stays open until a message arrives, so nothing listens on a port and no public URL is needed.
@@ -58,10 +58,10 @@ What Dimas may write is a fixed list of fields that make sense in a chat (name, 
 BudgetAgent reads the store's quote requests by e-mail and prices them; Dimas prints and delivers them. The two meet in a folder: BudgetAgent writes one JSON file per e-mail into `data/quote_inbox/`, under a temporary name renamed when complete, so a file is never read half written. Between two polls Dimas:
 
 1. checks each file against the contract (`quotes/handoff_schema.py` and `quotes/quote_schema.py`, copies of BudgetAgent's) and keeps it in `data/quotes/quotes.db`, then deletes the file. A file that does not match goes to `data/quote_inbox/rejected/`, and the log names the failing fields, never their values. The same e-mail is never stored twice;
-2. numbers the quote in a sequence that never repeats (AG-1, AG-2...), prints the PDF in the layout of the store's proposals (`quotes/templates/`, WeasyPrint) and sends it to the recipient's chat. The caption has the total, who asked and when, the e-mail's subject, "Abrir o e-mail" with the link that opens it in the store's Gmail behind those words, and the items left without price. From then on the quote is delivered, and a short note in that chat's memory, naming only the sender's domain, lets the conversation know it exists;
-3. sends a second message saying where each online price was seen: for each online line, the item's short name, the store with the listing's link behind its name, and the listing's price; on top, the markup added. Both messages are written by the code and go straight to Telegram.
+2. numbers the quote in a sequence that never repeats (AG-1, AG-2...) and prints the PDF in the layout of the store's proposals (`quotes/templates/`, WeasyPrint). When the quote has online lines, it also builds a spreadsheet (`Fontes AG-12.xlsx`) of where each online price was seen, for buying the items: one row per online line, numbered like the PDF, with the store, the listing's whole title and link, its price, how many to buy, what buying costs and what the quote sells it for, then a row of totals;
+3. sends both to the recipient's chat in one message, under one caption: the total, who asked and when, the e-mail's subject, "Abrir o e-mail" with the link that opens it in the store's Gmail behind those words, the items left without price and, last, how many products of the online search are in the spreadsheet, with the markup added to the price seen, and that the rest came from the store's catalog, when it did. When every price came from the store's catalog, only the PDF goes, and the caption's last line says so. The files and the caption are built by the code and go straight to Telegram. From then on the quote is delivered, and a short note in that chat's memory, naming only the sender's domain, lets the conversation know it exists.
 
-Each send is marked as soon as Telegram takes it, so after a failure the next loop repeats only the send that failed: nothing is lost, and a PDF already in the chat never comes again, unless Dimas stops right between sending it and marking it. While Telegram keeps failing, the quotes after the failing one wait too, and the log says why on every loop.
+The quote is marked delivered as soon as Telegram takes the message. When the send fails nothing is marked, and the next loop sends the whole message again: nothing is lost, and a quote already in the chat never comes again, unless Dimas stops right between sending it and marking it. While Telegram keeps failing, the quotes after the failing one wait too, and the log says why on every loop.
 
 Changing a quote needs no "sim": nothing leaves the chat, every revision is kept, and the person gets the revised PDF ("AG-12 rev. 2") with the list of changes, each from its old value to the new one and the total before and after, to check what the LLM understood. Line numbers are those of the revision the changes start from. A price set by hand marks the line as such.
 
@@ -69,12 +69,12 @@ Changing a quote needs no "sim": nothing leaves the chat, every revision is kept
 
 - **Allowlist:** only listed Telegram users, in private chats (in a group, others would read prices and stock). An empty list means nobody.
 - **ERP writes only after a yes:** the bot's own private Bling app asks to view products and stock, and to create, edit and delete products; nothing else. A write happens only after the person's "sim" to that same list (above), and each one goes to the local log with who asked. The tokens live in `data/bling/`, readable by their owner only and never committed.
-- **Spreadsheet of deleted products:** built in memory and sent only to the person who deleted them; never saved on disk.
+- **Spreadsheets:** built in memory and never saved on disk; text in a cell (product names, listing titles from the internet) is always written as text, so it never runs as a formula. The one of deleted products goes only to the person who deleted them, the one of a quote's sources only to the quote's recipient.
 - **No retention at the LLM:** every request demands a zero data retention (ZDR) provider running the model at bf16 or fp8 and supporting every parameter of the request (tools, reasoning). Only the configured models are used.
 - **Conversations:** saved only on the bot's machine, in `data/memory/` (readable by its owner only, never committed), each chat searchable only by itself, and deleted after a year.
 - **Photos and PDFs:** a photo goes to the LLM provider, under the same zero data retention rule. A PDF never leaves the machine whole: its text is extracted locally and only the text goes. Images over 5 MB and PDFs over 10 MB are refused, before downloading when Telegram tells the size.
 - **Purchase data stays out:** cost price, purchase price and supplier never reach the LLM. Where an online price was seen, and so what the store would pay, goes from the code straight to the quote's recipient: never to the LLM nor into the memory.
-- **Quotes:** only one person gets them, and must be in the allowlist, or Dimas does not start. The quote tools see only the quotes delivered to the chat of who asks. The LLM reads the sender's domain, never the customer's e-mail address, CNPJ or address, which only the PDF and its caption carry. The quotes live in `data/quotes/` and the inbox in `data/quote_inbox/`, readable by their owner only and never committed, and are deleted after a year. Text that comes from outside (subjects, item descriptions, store names) is escaped before it becomes HTML, and only https links become links.
+- **Quotes:** only one person gets them, and must be in the allowlist, or Dimas does not start. The quote tools see only the quotes delivered to the chat of who asks. The LLM reads the sender's domain, never the customer's e-mail address, CNPJ or address, which only the PDF and its caption carry. The quotes live in `data/quotes/` and the inbox in `data/quote_inbox/`, readable by their owner only and never committed, and are deleted after a year. Text that comes from outside (subjects, item descriptions) is escaped before it becomes HTML, and only https links become links, in the caption and in the spreadsheet.
 - **Tickets without names:** the issues may be public, so a ticket carries only the problem. Who asked for it goes to the local log, and the instructions forbid anyone's name or personal data in a ticket. The GitHub token is fine-grained, limited to Issues on that one repository.
 - **Bot token never logged:** it travels inside the Telegram API URL, so the HTTP client's URL logging is off and Telegram errors name only the method or the file download that failed.
 - **Spending limits:** 10 messages per minute per person (an album counts as one), 6 LLM rounds per message, 5 tickets per day per person, 20 products per change, 20 changes per quote revision, a bounded conversation in each request, and pages of 15 products per search and 50 per stock list.
@@ -176,6 +176,7 @@ Only one copy of the bot may poll Telegram at a time: stop the container before 
 src/dimasagent/        what the container runs
   main.py                entry point: turns the log on, builds the bot and runs it
   settings.py            every setting: the environment (one class per outside service) and the fixed limits
+  spreadsheet.py         what every spreadsheet it sends needs: rows written as text, the file built in memory
   bot/                   bot_builder (builds everything), telegram_bot (the loop and what each message gets), rate_limiter
   llm/                   OpenRouter: messages, replies, client with model fallback
   bling/                 Bling: tokens, requests (read, create, change, delete), catalog in memory, word search
@@ -184,7 +185,7 @@ src/dimasagent/        what the container runs
   attachments/           what people send: a photo becomes an image for the LLM, a PDF becomes text (extraction)
   tools/                 what the LLM may call, and the toolbox that validates and runs each call
   agent/                 instructions (shared, plus an optional part per person), conversations per chat (SQLite), LLM ⇄ tools loop
-  quotes/                BudgetAgent's quotes: contract copy, inbox folder, store (SQLite), changes, PDF (template + WeasyPrint), texts, delivery
+  quotes/                BudgetAgent's quotes: contract copy, inbox folder, store (SQLite), changes, PDF (template + WeasyPrint), spreadsheet of sources, texts, delivery
 scripts/               development tools
 tests/                 automated tests with invented data
 deploy/                Dockerfile, its ignore file, compose.yaml

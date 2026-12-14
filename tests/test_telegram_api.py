@@ -1,5 +1,7 @@
 """Tests for talking to the Telegram Bot API and reading its updates, with the network replaced."""
 
+import json
+
 import httpx
 import pytest
 
@@ -15,7 +17,7 @@ from dimasagent.telegram.telegram_api import (
     get_updates,
     send_document,
     send_document_with_html_caption,
-    send_html_message,
+    send_documents_with_html_caption,
     send_message,
     split_text,
 )
@@ -249,6 +251,29 @@ def test_a_document_with_an_html_caption_goes_whole_and_asks_for_html(monkeypatc
     }]
 
 
+def test_several_documents_go_as_one_message_with_the_caption_on_the_last(monkeypatch: pytest.MonkeyPatch) -> None:
+    """sendMediaGroup: each file is a part of the form, named in the media list, and the HTML caption goes whole on the last."""
+    sent: list[dict] = []
+
+    def fake_post(url: str, data: dict, files: dict, timeout: float) -> httpx.Response:
+        sent.append({"method": url.rsplit("/", 1)[-1], "data": data, "files": files})
+        return httpx.Response(200, json={"ok": True, "result": [{"message_id": 9}, {"message_id": 10}]})
+
+    monkeypatch.setattr(telegram_api.httpx, "post", fake_post)
+    documents = [("Proposta AG-1.pdf", b"%PDF"), ("Fontes AG-1.xlsx", b"PK")]
+
+    send_documents_with_html_caption(telegram_settings(), 111, documents, '<a href="https://exemplo.com">Abrir o e-mail</a>')
+
+    [request] = sent
+    assert request["method"] == "sendMediaGroup"
+    assert request["data"]["chat_id"] == "111"
+    assert json.loads(request["data"]["media"]) == [
+        {"type": "document", "media": "attach://document0"},
+        {"type": "document", "media": "attach://document1", "caption": '<a href="https://exemplo.com">Abrir o e-mail</a>', "parse_mode": "HTML"},
+    ]
+    assert request["files"] == {"document0": ("Proposta AG-1.pdf", b"%PDF"), "document1": ("Fontes AG-1.xlsx", b"PK")}
+
+
 def test_a_failed_upload_never_shows_the_token(monkeypatch: pytest.MonkeyPatch) -> None:
     """Like every other call, a failed upload names only the method."""
 
@@ -368,19 +393,3 @@ def test_a_download_is_tried_again_when_the_connection_did_not_open(monkeypatch:
     monkeypatch.setattr(telegram_api.httpx, "get", flaky_get)
 
     assert download_file(telegram_settings(), "file-1") == b"foto"
-
-
-def test_an_html_message_asks_telegram_for_html_and_no_link_preview(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The sources hide each link behind a store name; a preview of the first link would fill the chat."""
-    fake_telegram = use_fake_telegram(monkeypatch, httpx.Response(200, json={"ok": True, "result": {}}))
-
-    send_html_message(telegram_settings(), 111, '<a href="https://exemplo.com">Loja</a>')
-
-    [(method, payload)] = fake_telegram.requests
-    assert method == "sendMessage"
-    assert payload == {
-        "chat_id": 111,
-        "text": '<a href="https://exemplo.com">Loja</a>',
-        "parse_mode": "HTML",
-        "link_preview_options": {"is_disabled": True},
-    }

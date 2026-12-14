@@ -11,6 +11,7 @@ reached Telegram, so nothing is ever sent twice. A request that failed after
 connecting is not, since Telegram may have done it already.
 """
 
+import json
 import logging
 import time
 from collections.abc import Callable
@@ -67,12 +68,6 @@ def send_message(settings: TelegramSettings, chat_id: int, text: str) -> None:
         call(settings, "sendMessage", {"chat_id": chat_id, "text": piece})
 
 
-def send_html_message(settings: TelegramSettings, chat_id: int, html_text: str) -> None:
-    """Send one text with HTML formatting (links behind words) and no link preview; the caller escapes outside text and keeps it short."""
-    payload = {"chat_id": chat_id, "text": html_text, "parse_mode": "HTML", "link_preview_options": {"is_disabled": True}}
-    call(settings, "sendMessage", payload)
-
-
 def send_typing(settings: TelegramSettings, chat_id: int) -> None:
     """Show "typing..." in the chat while the answer is being prepared."""
     call(settings, "sendChatAction", {"chat_id": chat_id, "action": "typing"})
@@ -91,6 +86,20 @@ def send_document_with_html_caption(
     # Never cut here: a cut could split a tag, and Telegram refuses broken HTML.
     form_fields = {"chat_id": str(chat_id), "caption": caption_html, "parse_mode": "HTML"}
     call_with_file(settings, "sendDocument", form_fields, {"document": (file_name, file_content)})
+
+
+def send_documents_with_html_caption(
+    settings: TelegramSettings, chat_id: int, documents: list[tuple[str, bytes]], caption_html: str
+) -> None:
+    """Send 2 to 10 files, each a (name, content) pair, as one message, under one caption with HTML formatting."""
+    attach_names = [f"document{index}" for index in range(len(documents))]
+    media = [{"type": "document", "media": f"attach://{attach_name}"} for attach_name in attach_names]
+    # On the last file the caption shows under the whole group, as Telegram's apps place a comment sent with files.
+    # Never cut here: a cut could split a tag, and Telegram refuses broken HTML.
+    media[-1].update({"caption": caption_html, "parse_mode": "HTML"})
+    form_fields = {"chat_id": str(chat_id), "media": json.dumps(media)}
+    files = dict(zip(attach_names, documents, strict=True))
+    call_with_file(settings, "sendMediaGroup", form_fields, files)
 
 
 def download_file(settings: TelegramSettings, file_id: str) -> bytes:

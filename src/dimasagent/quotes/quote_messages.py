@@ -1,14 +1,13 @@
-"""What Dimas writes about a quote, built by code and never by the LLM: its name, captions, sources, memory note and changes.
+"""What Dimas writes about a quote, built by code and never by the LLM: its names, captions, memory note and changes.
 
-The caption and the sources go straight to Telegram. The sources say where each
-online price was seen, and so what the store would pay: they never pass
-through the LLM nor enter the memory (purchase data stays out of the LLM). The
-memory gets a short note naming only the sender's domain, the way BudgetAgent
-masks e-mail addresses before its LLM. The caption and the sources are HTML, to
-hide each long link behind a few words (the e-mail's behind "Abrir o e-mail",
-each listing's behind its store's name): every text in them is escaped, since
-subjects, descriptions and store names come from outside and must never become
-tags, and only https links become links.
+The captions go straight to Telegram. The delivery's caption is HTML, to hide
+the e-mail's long link behind "Abrir o e-mail": every text in it is escaped,
+since subjects and descriptions come from outside and must never become tags,
+and only https links become links. Where each online price was seen goes in
+the same message, as a spreadsheet (sources_sheet.py) the caption points to:
+it says what the store would pay, so it never passes through the LLM nor
+enters the memory. The memory gets a short note naming only the sender's
+domain, the way BudgetAgent masks e-mail addresses before its LLM.
 """
 
 import html
@@ -19,31 +18,27 @@ from zoneinfo import ZoneInfo
 from dimasagent.agent.memory import Turn
 from dimasagent.llm.chat_messages import assistant_message, user_message
 from dimasagent.quotes.brazilian_format import money_br, plain_number_br
-from dimasagent.quotes.quote_schema import OnlineSource, PriceSource, QuoteLine, UnpricedItem
+from dimasagent.quotes.quote_schema import PriceSource, QuoteLine, UnpricedItem
 from dimasagent.quotes.quote_store import StoredQuote
 
 # Quotes are dated and timed by the store's clock, whatever time zone the machine runs in.
 STORE_TIME_ZONE = ZoneInfo("America/Sao_Paulo")
 QUOTE_NUMBER_PREFIX = "AG-"
 SENT_AT_FORMAT = "%d/%m/%Y às %H:%M"
-# An item's short name in every message about a quote (caption, sources, list of changes): the PDF has it whole.
+# An item's short name in the texts about a quote (the caption's items without price, the list of changes): the PDF has it whole.
 SHORT_DESCRIPTION_LENGTH = 40
 # These cuts keep a caption's visible text (its link is hidden) under Telegram's 1024 characters.
 CAPTION_SUBJECT_LENGTH = 150
 CAPTION_UNPRICED_ITEMS = 8
-# A source line shows at most ~150 characters (item and store cut, link hidden): 20 of them stay well under Telegram's 4096.
-SOURCE_LINES_PER_MESSAGE = 20
-STORE_NAME_LENGTH = 30
-NO_STORE_NAME = "loja sem nome"
 OPEN_EMAIL_TEXT = "Abrir o e-mail"
 # What a URL may keep as it is (its structure, and escapes already made); anything else, like the spaces and
-# accents Google Shopping leaves in its links, is percent-encoded, or Telegram may refuse the link.
+# accents Google Shopping leaves in its links, is percent-encoded, or Telegram and Excel may refuse the link.
 URL_SAFE_CHARACTERS = ":/?#[]@!$&'()*+,;=%"
 ALL_FROM_BLING_TEXT = "Todos os preços deste orçamento saíram do cadastro do Bling."
-REST_FROM_BLING_TEXT = "Os outros itens saíram do cadastro do Bling."
+REST_FROM_BLING_TEXT = "O resto veio do Bling."
 DELIVERY_NOTE = (
     "[Automatic notice, not written by the person: the quote summarized in the answer below was just delivered "
-    "to this chat as a PDF, followed by where its online prices were seen. Read it with read_quote.]"
+    "to this chat as a PDF, with a spreadsheet of where its online prices were seen when it has any. Read it with read_quote.]"
 )
 
 
@@ -60,6 +55,11 @@ def pdf_file_name(stored: StoredQuote) -> str:
     return f"Proposta {quote_label(stored)}.pdf"
 
 
+def sources_file_name(stored: StoredQuote) -> str:
+    """Name the spreadsheet of sources after the quote: Fontes AG-12.xlsx."""
+    return f"Fontes {quote_label(stored)}.xlsx"
+
+
 def pdf_caption(stored: StoredQuote) -> str:
     """Head every PDF's caption with the quote's name, its number of lines and its total (no outside text: safe as HTML)."""
     quote = stored.quote
@@ -67,7 +67,7 @@ def pdf_caption(stored: StoredQuote) -> str:
 
 
 def delivery_caption_html(stored: StoredQuote) -> str:
-    """Caption a newly delivered quote: name and total, who asked and when, the subject, the e-mail behind a link, what has no price."""
+    """Caption a new quote: name and total, who asked and when, subject, e-mail link, what has no price and where prices came from."""
     caption_lines = [
         pdf_caption(stored),
         html.escape(f"Pedido de {stored.quote.customer_email}, {sent_at_text(stored)}"),
@@ -76,40 +76,30 @@ def delivery_caption_html(stored: StoredQuote) -> str:
     ]
     if stored.quote.unpriced_items:
         caption_lines.append(html.escape(unpriced_text(stored.quote.unpriced_items)))
+    # The end points to the spreadsheet that goes with the PDF, or says why none does.
+    if online_lines(stored):
+        caption_lines.extend(sources_lines(stored))
+    elif stored.quote.lines:
+        caption_lines.append(ALL_FROM_BLING_TEXT)
     return "\n".join(caption_lines)
 
 
-def source_messages(stored: StoredQuote) -> list[str]:
-    """Write where each online line's price was seen, as HTML messages of at most SOURCE_LINES_PER_MESSAGE lines."""
-    numbered_lines = list(enumerate(stored.quote.lines, start=1))
-    online_lines = [(number, line) for number, line in numbered_lines if line.price_source == PriceSource.ONLINE]
-    if not numbered_lines:
-        return []
-    if not online_lines:
-        return [ALL_FROM_BLING_TEXT]
-    source_lines = [source_line_html(number, line) for number, line in online_lines]
-    message_chunks = [
-        source_lines[start : start + SOURCE_LINES_PER_MESSAGE] for start in range(0, len(source_lines), SOURCE_LINES_PER_MESSAGE)
-    ]
-    message_chunks[0].insert(0, sources_header_html(stored))
-    if len(online_lines) < len(numbered_lines):
-        message_chunks[-1].append(REST_FROM_BLING_TEXT)
-    return ["\n".join(chunk) for chunk in message_chunks]
-
-
-def sources_header_html(stored: StoredQuote) -> str:
-    """Say what follows and how the sale price came from the price seen."""
+def sources_lines(stored: StoredQuote) -> list[str]:
+    """Point the caption to the spreadsheet of sources, with the markup added, and say the rest came from Bling when it did."""
+    online_count = len(online_lines(stored))
+    product_word = "produto" if online_count == 1 else "produtos"
     markup_text = plain_number_br(stored.quote.markup_percent)
-    return f"<b>Fontes dos itens da internet</b> (no orçamento: preço visto + {markup_text}%)"
+    # No outside text in these lines: safe as HTML.
+    lines = [f"{online_count} {product_word} da pesquisa em {sources_file_name(stored)} (preço visto + {markup_text}%)"]
+    if online_count < len(stored.quote.lines):
+        lines.append(REST_FROM_BLING_TEXT)
+    return lines
 
 
-def source_line_html(line_number: int, line: QuoteLine) -> str:
-    """Write one online line's source: the item's short name, the store with the listing behind its name, the listing's price."""
-    source = line.online_source
-    item_text = html.escape(cut(line.description, SHORT_DESCRIPTION_LENGTH))
-    store_link = link_html(source.listing_url, cut(source.store or NO_STORE_NAME, STORE_NAME_LENGTH))
-    price_text = html.escape(listing_price_text(source, line.unit))
-    return f"{line_number}. {item_text}: {store_link}, {price_text}"
+def online_lines(stored: StoredQuote) -> list[tuple[int, QuoteLine]]:
+    """Return the lines priced from an online listing, each with its number on the PDF."""
+    numbered_lines = enumerate(stored.quote.lines, start=1)
+    return [(number, line) for number, line in numbered_lines if line.price_source == PriceSource.ONLINE]
 
 
 def link_html(url: str, text: str) -> str:
@@ -117,16 +107,12 @@ def link_html(url: str, text: str) -> str:
     escaped_text = html.escape(text)
     if not url.startswith("https://"):
         return escaped_text
-    encoded_url = quote(url, safe=URL_SAFE_CHARACTERS)
-    return f'<a href="{html.escape(encoded_url)}">{escaped_text}</a>'
+    return f'<a href="{html.escape(encoded_url(url))}">{escaped_text}</a>'
 
 
-def listing_price_text(source: OnlineSource, unit: str) -> str:
-    """Say what one listing costs and, for a kit or a roll, how much it holds and how many to buy: R$ 18,37 por 10 UN (comprar 3)."""
-    listing_price = money_br(source.listing_price)
-    if source.units_per_listing == 1:
-        return f"{listing_price} por {unit}"
-    return f"{listing_price} por {source.units_per_listing} {unit} (comprar {source.listings_to_buy})"
+def encoded_url(url: str) -> str:
+    """Percent-encode what a URL may not carry as it is (spaces, accents), keeping its structure and the escapes it has."""
+    return quote(url, safe=URL_SAFE_CHARACTERS)
 
 
 def memory_note_turn(stored: StoredQuote) -> Turn:

@@ -1,14 +1,15 @@
 """Deliver the quotes BudgetAgent hands over: the bot calls this between two polls, in its one loop.
 
 Two steps: take the files waiting in the inbox folder into the quote store,
-then send each quote what it still lacks, in two sends. First the PDF with its
-caption, which makes the quote delivered and leaves a short note in the chat's
-memory, so the conversation knows the quote exists; then the message with where
-the online prices were seen. Each send is marked as soon as Telegram takes it,
-so after a failure the next loop repeats only the send that failed: nothing is
-lost, and a PDF already in the chat never comes again, unless Dimas stops right
-between sending it and marking it. When Telegram fails, the rest waits for the
-next loop; any other failure is logged and the next quote goes on.
+then send each quote not delivered yet, in one message: its PDF and, when it
+has online lines, the spreadsheet of where their prices were seen, under one
+caption. Once Telegram takes the message the quote is marked delivered, and
+only then a short note goes into the chat's memory, so the conversation knows
+the quote exists. When the send fails nothing is marked, and the next loop
+sends the whole message again: nothing is lost, and a quote already in the
+chat never comes again, unless Dimas stops right between sending it and marking
+it. When Telegram fails, the rest waits for the next loop; any other failure is
+logged and the next quote goes on.
 """
 
 import logging
@@ -16,7 +17,7 @@ from pathlib import Path
 
 from dimasagent.agent.memory import ConversationMemory
 from dimasagent.quotes.quote_inbox import QUOTE_INBOX_FOLDER, create_inbox_folder, receive_waiting_quotes
-from dimasagent.quotes.quote_messages import delivery_caption_html, memory_note_turn, quote_label
+from dimasagent.quotes.quote_messages import memory_note_turn, quote_label
 from dimasagent.quotes.quote_sender import QuoteSender
 from dimasagent.quotes.quote_store import QuoteStore, StoredQuote
 from dimasagent.telegram.telegram_api import TelegramRequestError
@@ -56,20 +57,9 @@ class QuoteDelivery:
                 LOGGER.exception("failed to deliver quote %s", quote_label(stored))
 
     def deliver(self, stored: StoredQuote) -> None:
-        """Send the PDF, unless it already reached the chat on an earlier loop, then the sources."""
-        if not stored.delivered:
-            self.deliver_pdf(stored)
-        self.deliver_sources(stored)
-        LOGGER.info("quote %s delivered to chat %d", quote_label(stored), stored.chat_id)
-
-    def deliver_pdf(self, stored: StoredQuote) -> None:
-        """Send the PDF with its caption, mark the quote delivered, then keep the note in the chat's memory."""
-        self.sender.send_pdf(stored.chat_id, stored, delivery_caption_html(stored))
-        # Marked before the note: if keeping the note fails, the PDF must still not go again.
+        """Send the quote in one message, mark it delivered, then keep the note in the chat's memory."""
+        self.sender.send_delivery(stored.chat_id, stored)
+        # Marked before the note: if keeping the note fails, the quote must still not go again.
         self.store.mark_delivered(stored.number)
         self.memory.add_turn(stored.chat_id, memory_note_turn(stored))
-
-    def deliver_sources(self, stored: StoredQuote) -> None:
-        """Send where the online prices were seen, and mark it sent."""
-        self.sender.send_sources(stored.chat_id, stored)
-        self.store.mark_sources_sent(stored.number)
+        LOGGER.info("quote %s delivered to chat %d", quote_label(stored), stored.chat_id)

@@ -36,8 +36,7 @@ CREATE TABLE IF NOT EXISTS quotes (
     gmail_link TEXT NOT NULL,
     chat_id INTEGER NOT NULL,
     received_at TEXT NOT NULL,
-    delivered_at TEXT,
-    sources_sent_at TEXT
+    delivered_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS revisions (
@@ -51,7 +50,7 @@ CREATE TABLE IF NOT EXISTS revisions (
 """
 SELECT_STORED_QUOTES = """
 SELECT quotes.quote_number, quotes.message_id, quotes.subject, quotes.sent_at, quotes.gmail_link, quotes.chat_id,
-       quotes.delivered_at IS NOT NULL, revisions.revision, revisions.quote_json
+       revisions.revision, revisions.quote_json
 FROM quotes JOIN revisions ON revisions.quote_number = quotes.quote_number
 """
 LATEST_REVISION_ONLY = (
@@ -60,14 +59,13 @@ LATEST_REVISION_ONLY = (
 
 
 class StoredQuote(BaseModel):
-    """One revision of a stored quote, with its number, the e-mail it answers, the chat it goes to and whether its PDF reached that chat."""
+    """One revision of a stored quote, with its number, the e-mail it answers and the chat it goes to."""
 
     model_config = ConfigDict(frozen=True)
 
     number: int
     email: EmailReference
     chat_id: int
-    delivered: bool
     revision: int
     quote: Quote
 
@@ -116,21 +114,14 @@ class QuoteStore:
         return new_revision
 
     def quotes_to_send(self) -> list[StoredQuote]:
-        """Return the quotes with something not sent yet, the PDF or the sources, oldest first, each in its latest revision."""
-        return self.stored_quotes(f"WHERE {LATEST_REVISION_ONLY} AND quotes.sources_sent_at IS NULL ORDER BY quotes.quote_number")
+        """Return the quotes not delivered yet, oldest first, each in its latest revision."""
+        return self.stored_quotes(f"WHERE {LATEST_REVISION_ONLY} AND quotes.delivered_at IS NULL ORDER BY quotes.quote_number")
 
     def mark_delivered(self, quote_number: int) -> None:
-        """Record that the quote's PDF reached its chat: the quote is delivered, and its PDF never goes again on its own."""
+        """Record that the quote reached its chat: it is delivered, and never goes again on its own."""
         with self.connection:
             self.connection.execute(
                 "UPDATE quotes SET delivered_at = ? WHERE quote_number = ?", (stored_time(self.clock()), quote_number)
-            )
-
-    def mark_sources_sent(self, quote_number: int) -> None:
-        """Record that the message with the sources reached the chat, which finishes the quote's delivery."""
-        with self.connection:
-            self.connection.execute(
-                "UPDATE quotes SET sources_sent_at = ? WHERE quote_number = ?", (stored_time(self.clock()), quote_number)
             )
 
     def delivered_quotes(self, chat_id: int) -> list[StoredQuote]:
@@ -179,7 +170,7 @@ class QuoteStore:
 
 def stored_quote_from(row: tuple) -> StoredQuote:
     """Read one row of the shared SELECT, in its column order, as a stored quote."""
-    quote_number, message_id, subject, sent_at, gmail_link, chat_id, delivered, revision, quote_json = row
+    quote_number, message_id, subject, sent_at, gmail_link, chat_id, revision, quote_json = row
     email = EmailReference(
         message_id=message_id, subject=subject, sent_at=datetime.fromisoformat(sent_at), gmail_link=gmail_link
     )
@@ -187,8 +178,6 @@ def stored_quote_from(row: tuple) -> StoredQuote:
         number=quote_number,
         email=email,
         chat_id=chat_id,
-        # SQLite gives the IS NOT NULL test back as 0 or 1.
-        delivered=bool(delivered),
         revision=revision,
         quote=Quote.model_validate_json(quote_json),
     )

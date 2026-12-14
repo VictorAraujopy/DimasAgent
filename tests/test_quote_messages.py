@@ -1,4 +1,4 @@
-"""Tests for what Dimas writes about a quote: names, captions, sources, the memory note and the changes."""
+"""Tests for what Dimas writes about a quote: names, captions, links, the memory note and the changes."""
 
 import html
 import re
@@ -8,19 +8,20 @@ from dimasagent.quotes.quote_messages import (
     ALL_FROM_BLING_TEXT,
     DELIVERY_NOTE,
     REST_FROM_BLING_TEXT,
-    SOURCE_LINES_PER_MESSAGE,
     changes_message,
     changes_text,
     cut,
     delivery_caption_html,
+    encoded_url,
+    link_html,
     memory_note_turn,
     pdf_file_name,
     quote_label,
-    source_messages,
+    sources_file_name,
 )
 from dimasagent.quotes.quote_schema import UnpricedItem
 from dimasagent.telegram.telegram_api import MAX_CAPTION_LENGTH
-from fake_quotes import CUSTOMER_EMAIL, DISC_LISTING, bling_line, invented_quote, online_line, stored_quote
+from fake_quotes import CUSTOMER_EMAIL, bling_line, invented_quote, online_line, stored_quote
 
 
 def visible_text(html_text: str) -> str:
@@ -33,10 +34,11 @@ def test_a_quote_is_named_by_number_and_revision() -> None:
     assert quote_label(stored_quote(number=12)) == "AG-12"
     assert quote_label(stored_quote(number=12, revision=3)) == "AG-12 rev. 3"
     assert pdf_file_name(stored_quote(number=12, revision=3)) == "Proposta AG-12 rev. 3.pdf"
+    assert sources_file_name(stored_quote(number=12)) == "Fontes AG-12.xlsx"
 
 
 def test_the_delivery_caption_says_what_who_when_and_where_to_open_the_email() -> None:
-    """Total, the customer's full address, the time in São Paulo, the subject, the e-mail behind two words and what has no price."""
+    """Total, the customer's full address, the time in São Paulo, the subject, the e-mail behind two words, what has no price, the spreadsheet."""
     caption = delivery_caption_html(stored_quote(number=12))
 
     assert caption.splitlines() == [
@@ -45,6 +47,8 @@ def test_the_delivery_caption_says_what_who_when_and_where_to_open_the_email() -
         "Assunto: Cotação material elétrico",
         '<a href="https://mail.google.com/mail/?authuser=loja%40exemplo.com.br#search/rfc822msgid%3Apedido-1">Abrir o e-mail</a>',
         "Sem preço (1): mola de tração",
+        "1 produto da pesquisa em Fontes AG-12.xlsx (preço visto + 30%)",
+        REST_FROM_BLING_TEXT,
     ]
 
 
@@ -71,51 +75,34 @@ def test_outside_text_in_the_caption_never_becomes_a_tag() -> None:
     assert "Sem preço (1): mola &lt;i&gt;" in caption
 
 
-def test_sources_name_the_store_over_the_listing_link_with_the_price_seen() -> None:
-    """The line number is the quote's, so the owner finds the line on the PDF; the listing itself is behind the link."""
-    [message] = source_messages(stored_quote())
+def test_the_caption_ends_pointing_to_the_spreadsheet_with_the_markup_and_says_the_rest_came_from_bling() -> None:
+    """The breaker from Bling is not counted: only the products found by the online search are in the spreadsheet."""
+    two_online = invented_quote(lines=[bling_line(), online_line(), online_line(description="disco fino")], unpriced_items=[])
 
-    assert message.splitlines() == [
-        "<b>Fontes dos itens da internet</b> (no orçamento: preço visto + 30%)",
-        '2. disco de corte 4.1/2: <a href="https://exemplo.com/disco">Loja Online Exemplo</a>, R$ 18,37 por 10 UN (comprar 3)',
-        REST_FROM_BLING_TEXT,
-    ]
+    caption = delivery_caption_html(stored_quote(quote=two_online, number=12))
+
+    assert caption.splitlines()[-2:] == ["2 produtos da pesquisa em Fontes AG-12.xlsx (preço visto + 30%)", REST_FROM_BLING_TEXT]
 
 
-def test_outside_text_never_becomes_a_tag_and_only_https_becomes_a_link() -> None:
-    """Listing titles and descriptions come from the internet and from the customer's e-mail."""
-    hostile_listing = DISC_LISTING.model_copy(
-        update={"listing_title": '<a href="https://golpe.example">clique</a>', "store": "Loja <b>", "listing_url": "javascript:alert(1)"}
-    )
-    stored = stored_quote(quote=invented_quote(lines=[online_line(hostile_listing, description="cabo <i>")], unpriced_items=[]))
+def test_a_quote_all_from_the_online_search_says_nothing_of_bling() -> None:
+    """No rest to speak of: the sources' line is the last."""
+    all_online = invented_quote(lines=[online_line(), online_line(description="disco fino")], unpriced_items=[])
 
-    [message] = source_messages(stored)
+    caption = delivery_caption_html(stored_quote(quote=all_online, number=12))
 
-    assert "golpe" not in message
-    assert "Loja &lt;b&gt;" in message and "cabo &lt;i&gt;" in message
-    assert "javascript" not in message
+    assert caption.splitlines()[-1] == "2 produtos da pesquisa em Fontes AG-12.xlsx (preço visto + 30%)"
+    assert "Bling" not in caption
 
 
-def test_many_online_lines_are_split_into_messages_with_the_header_first() -> None:
-    """Telegram takes at most 4096 characters per message."""
-    online_lines = [online_line(description=f"item {number}") for number in range(SOURCE_LINES_PER_MESSAGE + 5)]
-    stored = stored_quote(quote=invented_quote(lines=online_lines, unpriced_items=[]))
-
-    messages = source_messages(stored)
-
-    assert len(messages) == 2
-    assert messages[0].startswith("<b>Fontes")
-    assert len(messages[0].splitlines()) == SOURCE_LINES_PER_MESSAGE + 1
-    assert REST_FROM_BLING_TEXT not in messages[-1]
-
-
-def test_a_quote_without_online_lines_says_so_and_one_without_lines_says_nothing() -> None:
-    """Every price from the catalog is still worth one line; no lines at all, none."""
+def test_only_the_caption_of_a_quote_all_from_bling_says_so() -> None:
+    """Such a quote gets no spreadsheet of sources; one without lines has no price to speak of."""
     all_bling = stored_quote(quote=invented_quote(lines=[bling_line()]))
     no_lines = stored_quote(quote=invented_quote(lines=[]))
 
-    assert source_messages(all_bling) == [ALL_FROM_BLING_TEXT]
-    assert source_messages(no_lines) == []
+    assert delivery_caption_html(all_bling).splitlines()[-1] == ALL_FROM_BLING_TEXT
+    assert ALL_FROM_BLING_TEXT not in delivery_caption_html(stored_quote())
+    assert ALL_FROM_BLING_TEXT not in delivery_caption_html(no_lines)
+    assert "da pesquisa" not in delivery_caption_html(all_bling) + delivery_caption_html(no_lines)
 
 
 def test_the_memory_note_names_the_senders_domain_and_no_purchase_data() -> None:
@@ -140,14 +127,19 @@ def test_the_changes_are_listed_with_the_total_before_and_after() -> None:
     assert message == "Mudanças no AG-12 rev. 2:\n- linha 2 (disco): tirada do orçamento\nTotal: R$ 260,70 → R$ 189,00"
 
 
+def test_a_link_hides_its_url_only_when_it_is_https_and_its_text_never_becomes_a_tag() -> None:
+    """Anything else, like a javascript: link, stays plain text."""
+    assert link_html("https://exemplo.com/a", "Loja <b>") == '<a href="https://exemplo.com/a">Loja &lt;b&gt;</a>'
+    assert link_html("javascript:alert(1)", "clique") == "clique"
+
+
 def test_spaces_and_accents_in_a_link_are_encoded_and_its_escapes_kept() -> None:
     """Google Shopping links carry the search words as they were typed."""
-    listing = DISC_LISTING.model_copy(update={"listing_url": "https://www.google.com.br/search?q=Tela Escorpiões&prds=pid:1|PROD_1,x%20y"})
-    stored = stored_quote(quote=invented_quote(lines=[online_line(listing)], unpriced_items=[]))
+    url = "https://www.google.com.br/search?q=Tela Escorpiões&prds=pid:1|PROD_1,x%20y"
+    expected_url = "https://www.google.com.br/search?q=Tela%20Escorpi%C3%B5es&prds=pid:1%7CPROD_1,x%20y"
 
-    [message] = source_messages(stored)
-
-    assert '<a href="https://www.google.com.br/search?q=Tela%20Escorpi%C3%B5es&amp;prds=pid:1%7CPROD_1,x%20y">' in message
+    assert encoded_url(url) == expected_url
+    assert link_html(url, "Loja") == f'<a href="{expected_url.replace("&", "&amp;")}">Loja</a>'
 
 
 def test_a_cut_ends_between_two_words() -> None:
