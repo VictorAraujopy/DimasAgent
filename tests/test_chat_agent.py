@@ -10,6 +10,7 @@ from dimasagent.agent.chat_agent import (
     EMPTY_ANSWER_TEXT,
     GAVE_UP_TEXT,
     IMAGE_NOT_KEPT_NOTE,
+    IMAGES_NOT_KEPT_NOTE,
     TOOL_RESULT_NOT_KEPT_NOTE,
     ChatAgent,
 )
@@ -182,3 +183,14 @@ def test_an_old_tool_error_is_remembered_as_it_was(monkeypatch: pytest.MonkeyPat
 
     remembered_result = scripted_llm.conversations[2][3]
     assert remembered_result == {"role": "tool", "tool_call_id": "call-1", "content": '{"error": "the store system is not answering"}'}
+
+
+def test_the_photos_of_an_album_are_remembered_as_one_note_with_their_count(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Later messages know how many photos were sent together, without carrying them again."""
+    agent, scripted_llm = agent_with(monkeypatch, tmp_path, [text_reply("São 3 disjuntores."), text_reply("De nada!")])
+
+    agent.answer(CHAT_ID, REQUESTER, "quais sao?", ("data:image/jpeg;base64,A", "data:image/jpeg;base64,B", "data:image/jpeg;base64,C"))
+    agent.answer(CHAT_ID, REQUESTER, "valeu")
+
+    remembered_question = scripted_llm.conversations[1][1]["content"]
+    assert remembered_question == "quais sao?\n" + IMAGES_NOT_KEPT_NOTE.format(image_count=3)

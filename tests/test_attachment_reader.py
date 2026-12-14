@@ -13,6 +13,7 @@ from dimasagent.attachments.attachment_reader import (
     UNSUPPORTED_FILE_TEXT,
     AttachmentRefusedError,
     message_for_agent,
+    messages_for_agent,
 )
 from dimasagent.settings import MAX_IMAGE_MEGABYTES
 from dimasagent.telegram.update_schema import IncomingMessage, SentFile
@@ -125,3 +126,25 @@ def test_a_file_of_another_type_is_refused_without_downloading(monkeypatch: pyte
 
     assert refusal_for(message_with(None, sent("application/zip", "fotos.zip"))) == UNSUPPORTED_FILE_TEXT
     assert downloads.asked_file_ids == []
+
+
+def test_the_messages_of_an_album_become_one_text_and_every_image(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each photo is downloaded; the caption, on one photo only, is the text."""
+    downloads = use_downloads(monkeypatch, b"jpeg")
+    first_photo = message_with("quais sao essas?", SentFile(file_id="photo-1", file_name="", mime_type="image/jpeg", file_size=1000))
+    second_photo = message_with(None, SentFile(file_id="photo-2", file_name="", mime_type="image/jpeg", file_size=1000))
+
+    for_agent = messages_for_agent(telegram_settings(), [first_photo, second_photo])
+
+    assert for_agent.text == "quais sao essas?"
+    assert len(for_agent.image_data_urls) == 2
+    assert downloads.asked_file_ids == ["photo-1", "photo-2"]
+
+
+def test_one_refused_file_refuses_the_whole_album(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Same rule as a single message: the person gets the reason and sends again."""
+    use_downloads(monkeypatch, b"jpeg")
+    album = [message_with(None, sent("image/jpeg")), message_with(None, sent("application/zip", "fotos.zip"))]
+
+    with pytest.raises(AttachmentRefusedError, match=UNSUPPORTED_FILE_TEXT):
+        messages_for_agent(telegram_settings(), album)

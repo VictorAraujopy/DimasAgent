@@ -2,7 +2,8 @@
 
 A message brings text, or a photo or document with an optional caption. The
 caption is read as the text. The file is only described here (id, name, type,
-size): its content is downloaded apart, when the bot decides to read it.
+size): its content is downloaded apart, when the bot decides to read it. The
+photos of an album come as separate messages that share a media_group_id.
 """
 
 from pydantic import BaseModel, ConfigDict
@@ -37,6 +38,8 @@ class IncomingMessage(BaseModel):
     user_name: str
     text: str | None
     sent_file: SentFile | None = None
+    # Shared by the messages of one album (photos sent together); None outside an album.
+    media_group_id: str | None = None
 
 
 def incoming_message_from(update: dict) -> IncomingMessage | None:
@@ -52,7 +55,14 @@ def incoming_message_from(update: dict) -> IncomingMessage | None:
         # A photo or document carries its words as a caption instead of text.
         text=message.get("text", message.get("caption")),
         sent_file=sent_file_from(message),
+        media_group_id=message.get("media_group_id"),
     )
+
+
+def belongs_to_album(update: dict) -> bool:
+    """Tell whether an update carries a message of an album, without failing on an update of any other shape."""
+    message = update.get("message") or {}
+    return message.get("media_group_id") is not None
 
 
 def sent_file_from(message: dict) -> SentFile | None:

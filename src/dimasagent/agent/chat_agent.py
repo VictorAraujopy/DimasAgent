@@ -34,6 +34,7 @@ LOGGER = logging.getLogger(__name__)
 GAVE_UP_TEXT = "Não consegui terminar essa consulta. Pode reformular ou dividir em perguntas menores?"
 EMPTY_ANSWER_TEXT = "Não consegui formular uma resposta agora. Pode perguntar de novo?"
 IMAGE_NOT_KEPT_NOTE = "[The person sent a photo with this message. You saw it when you answered; it is no longer attached.]"
+IMAGES_NOT_KEPT_NOTE = "[The person sent {image_count} photos with this message. You saw them when you answered; they are no longer attached.]"
 TOOL_RESULT_NOT_KEPT_NOTE = "[Result left out of the memory: call the tool again for current data.]"
 
 
@@ -71,7 +72,7 @@ class ChatAgent:
         """Keep the finished turn in the chat's memory, with notes in place of its images and tool results."""
         remembered_turn = [message_to_remember(message) for message in turn]
         if image_data_urls:
-            remembered_turn[0] = user_message(f"{text}\n{IMAGE_NOT_KEPT_NOTE}".strip())
+            remembered_turn[0] = user_message(f"{text}\n{images_not_kept_note(len(image_data_urls))}".strip())
         self.memory.add_turn(chat_id, remembered_turn)
 
     def conversation_with(self, chat_id: int, requester: Requester, turn: Turn) -> list[ChatMessage]:
@@ -90,6 +91,13 @@ class ChatAgent:
     def start_new_conversation(self, chat_id: int) -> None:
         """End the chat's current conversation, so the next message starts a new one."""
         self.memory.end_conversation(chat_id)
+
+
+def images_not_kept_note(image_count: int) -> str:
+    """Return the note memory keeps in place of a message's images, saying how many there were."""
+    if image_count == 1:
+        return IMAGE_NOT_KEPT_NOTE
+    return IMAGES_NOT_KEPT_NOTE.format(image_count=image_count)
 
 
 def message_to_remember(message: ChatMessage) -> ChatMessage:

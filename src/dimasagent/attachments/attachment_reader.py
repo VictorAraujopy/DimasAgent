@@ -4,7 +4,8 @@ A photo goes to the LLM as an image. A PDF has its text extracted here
 (extraction.py) and goes inside the text. Any other file, or one over the size
 limit, is refused with a reply for the person, and costs no LLM call. Files come
 from outside: the size Telegram announces is checked before downloading, and
-the real size after.
+the real size after. The messages of an album are read one by one and put
+together: their texts, and all their images.
 """
 
 import base64
@@ -29,6 +30,16 @@ PDF_WITHOUT_TEXT_TEXT = "Esse PDF não tem texto, parece imagem escaneada. Manda
 
 class AttachmentRefusedError(RuntimeError):
     """The file sent cannot be read; the message is the reply for the person."""
+
+
+def messages_for_agent(telegram_settings: TelegramSettings, sent_together: list[IncomingMessage]) -> MessageForAgent:
+    """Return what the agent reads from messages sent at once (one, or an album): their texts together and every image."""
+    read_messages = [message_for_agent(telegram_settings, message) for message in sent_together]
+    texts = [read_message.text for read_message in read_messages if read_message.text]
+    image_data_urls: list[str] = []
+    for read_message in read_messages:
+        image_data_urls.extend(read_message.image_data_urls)
+    return MessageForAgent(text="\n\n".join(texts), image_data_urls=tuple(image_data_urls))
 
 
 def message_for_agent(telegram_settings: TelegramSettings, message: IncomingMessage) -> MessageForAgent:

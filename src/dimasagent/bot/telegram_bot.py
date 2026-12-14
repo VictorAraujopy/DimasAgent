@@ -2,7 +2,8 @@
 
 One loop, one message at a time: wait for messages (long polling), answer each
 (a photo or a PDF is read first, see attachments/), and between polls read the
-product catalog again when it gets old. A store team sends few messages, so a
+product catalog again when it gets old. Photos and files sent together arrive
+as separate messages and are answered once, together (see albums.py). A store team sends few messages, so a
 second message waits a few seconds for the first one's answer instead of the
 code juggling threads around a shared memory.
 
@@ -15,10 +16,11 @@ import logging
 import time
 
 from dimasagent.agent.chat_agent import ChatAgent
-from dimasagent.attachments.attachment_reader import AttachmentRefusedError, message_for_agent
+from dimasagent.attachments.attachment_reader import AttachmentRefusedError, messages_for_agent
 from dimasagent.bling.bling_auth import BlingTokenRequestError
 from dimasagent.bling.bling_client import BlingRequestError
 from dimasagent.bling.product_catalog import ProductCatalog
+from dimasagent.bot.albums import grouped_by_album, with_rest_of_albums
 from dimasagent.bot.rate_limiter import RateLimiter
 from dimasagent.llm.openrouter_client import AllModelsFailedError
 from dimasagent.settings import TelegramSettings
@@ -60,10 +62,12 @@ class TelegramBot:
         offset: int | None = None
         while True:
             self.refresh_catalog_if_old()
-            for update in self.receive_updates(offset):
-                # The next poll confirms this update, so a message that breaks the bot never comes back.
-                offset = update["update_id"] + 1
-                self.handle_update(update)
+            updates = self.receive_updates(offset)
+            if updates:
+                # The next poll confirms these updates, so a message that breaks the bot never comes back.
+                offset = updates[-1]["update_id"] + 1
+            for sent_together in grouped_by_album(messages_in(updates)):
+                self.handle_messages(sent_together)
 
     def refresh_catalog_if_old(self) -> None:
         """Read the catalog again when it is old; on failure keep the old one and try on the next loop."""
@@ -73,60 +77,87 @@ class TelegramBot:
             LOGGER.warning("could not read the product catalog: %s", bling_error)
 
     def receive_updates(self, offset: int | None) -> list[dict]:
-        """Wait for new updates; when Telegram fails, pause a little and return none."""
+        """Wait for new updates, and for the rest of any album they start; when Telegram fails, pause a little and return none."""
         try:
-            return get_updates(self.telegram_settings, offset)
+            updates = get_updates(self.telegram_settings, offset)
         except TelegramRequestError as telegram_error:
             LOGGER.warning("could not get updates: %s", telegram_error)
             time.sleep(SECONDS_AFTER_TELEGRAM_FAILURE)
             return []
+        return with_rest_of_albums(self.telegram_settings, updates)
 
-    def handle_update(self, update: dict) -> None:
-        """Answer the message inside one update, logging any failure so one bad message never stops the bot."""
+    def handle_messages(self, sent_together: list[IncomingMessage]) -> None:
+        """Answer what a person sent at once, logging any failure so one bad message never stops the bot."""
         try:
-            message = incoming_message_from(update)
-            if message is not None:
-                self.answer_message(message)
+            self.answer_messages(sent_together)
         except Exception:
-            LOGGER.exception("failed to handle update %d", update["update_id"])
+            LOGGER.exception("failed to answer chat %d", sent_together[0].chat_id)
 
-    def answer_message(self, message: IncomingMessage) -> None:
-        """Check who wrote and what, then send back a command's reply, a refusal, or the agent's answer."""
-        if not self.may_talk(message):
-            LOGGER.info("ignored a message from user %d (%s): not allowed or not a private chat", message.user_id, message.user_name)
+    def answer_messages(self, sent_together: list[IncomingMessage]) -> None:
+        """Check who wrote and what, then send back a command's reply, a refusal, or one agent answer for all of it."""
+        first_message = sent_together[0]
+        if not self.may_talk(first_message):
+            LOGGER.info(
+                "ignored a message from user %d (%s): not allowed or not a private chat", first_message.user_id, first_message.user_name
+            )
             return
-        if message.text is None and message.sent_file is None:
+        if all(message.text is None and message.sent_file is None for message in sent_together):
             reply_text = UNSUPPORTED_MESSAGE_TEXT
-        elif is_new_conversation_command(message.text):
-            self.agent.start_new_conversation(message.chat_id)
+        elif is_new_conversation_command(first_message.text):
+            self.agent.start_new_conversation(first_message.chat_id)
             reply_text = GREETING_TEXT
-        elif not self.message_limiter.allow(message.user_id):
+        elif not self.message_limiter.allow(first_message.user_id):
             reply_text = SLOW_DOWN_TEXT
         else:
-            reply_text = self.ask_agent(message)
-        send_message(self.telegram_settings, message.chat_id, reply_text)
+            reply_text = self.ask_agent(sent_together)
+        send_message(self.telegram_settings, first_message.chat_id, reply_text)
 
     def may_talk(self, message: IncomingMessage) -> bool:
         """Tell whether the sender is allowed and writes in a private chat (in a group, others would read the answers)."""
         return message.is_private_chat and message.user_id in self.telegram_settings.allowed_user_ids
 
-    def ask_agent(self, message: IncomingMessage) -> str:
+    def ask_agent(self, sent_together: list[IncomingMessage]) -> str:
         """Read what the person sent and return the agent's answer; any failure becomes a short reply instead of silence."""
-        send_typing(self.telegram_settings, message.chat_id)
+        first_message = sent_together[0]
+        send_typing(self.telegram_settings, first_message.chat_id)
+        if len(sent_together) > 1:
+            LOGGER.info("chat %d: an album of %d messages, answered once", first_message.chat_id, len(sent_together))
         requester = Requester(
-            user_id=message.user_id, name=message.user_name, chat_id=message.chat_id, message_text=message.text or ""
+            user_id=first_message.user_id,
+            name=first_message.user_name,
+            chat_id=first_message.chat_id,
+            message_text=typed_text(sent_together),
         )
         try:
-            agent_input = message_for_agent(self.telegram_settings, message)
-            return self.agent.answer(message.chat_id, requester, agent_input.text, agent_input.image_data_urls)
+            agent_input = messages_for_agent(self.telegram_settings, sent_together)
+            return self.agent.answer(first_message.chat_id, requester, agent_input.text, agent_input.image_data_urls)
         except AttachmentRefusedError as refusal:
             return str(refusal)
         except AllModelsFailedError as models_error:
             LOGGER.error("no model answered: %s", models_error)
             return TROUBLE_TEXT
         except Exception:
-            LOGGER.exception("unexpected failure while answering chat %d", message.chat_id)
+            LOGGER.exception("unexpected failure while answering chat %d", first_message.chat_id)
             return TROUBLE_TEXT
+
+
+def messages_in(updates: list[dict]) -> list[IncomingMessage]:
+    """Read the message of each update, skipping updates without one, and logging any that cannot be read."""
+    messages: list[IncomingMessage] = []
+    for update in updates:
+        try:
+            message = incoming_message_from(update)
+        except Exception:
+            LOGGER.exception("could not read update %d", update["update_id"])
+            continue
+        if message is not None:
+            messages.append(message)
+    return messages
+
+
+def typed_text(sent_together: list[IncomingMessage]) -> str:
+    """Return what the person typed (texts and captions), without the files' content."""
+    return "\n".join(message.text for message in sent_together if message.text)
 
 
 def is_new_conversation_command(text: str | None) -> bool:

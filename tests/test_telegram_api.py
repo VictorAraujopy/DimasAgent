@@ -13,7 +13,7 @@ from dimasagent.telegram.telegram_api import (
     send_message,
     split_text,
 )
-from dimasagent.telegram.update_schema import SentFile, incoming_message_from
+from dimasagent.telegram.update_schema import SentFile, belongs_to_album, incoming_message_from
 from fake_settings import FAKE_BOT_TOKEN, telegram_settings
 
 
@@ -228,3 +228,31 @@ def test_a_failed_upload_never_shows_the_token(monkeypatch: pytest.MonkeyPatch) 
 
     assert FAKE_BOT_TOKEN not in str(raised.value)
     assert raised.value.__cause__ is None
+
+
+def test_a_photo_of_an_album_brings_the_album_id() -> None:
+    """The photos of an album are separate messages; the shared id is what ties them."""
+    photo = {"photo": [{"file_id": "small"}, {"file_id": "large", "file_size": 900}], "media_group_id": "album-7"}
+    album_update = update_with(private_text(None) | photo)
+
+    assert incoming_message_from(album_update).media_group_id == "album-7"
+    assert belongs_to_album(album_update)
+    assert incoming_message_from(update_with(private_text("oi"))).media_group_id is None
+
+
+@pytest.mark.parametrize("odd_update", [{"update_id": 1}, {"update_id": 1, "message": None}, {"update_id": 1, "edited_message": {}}])
+def test_an_update_of_any_other_shape_is_not_an_album(odd_update: dict) -> None:
+    """The album check runs on every update before reading it, so it never fails."""
+    assert not belongs_to_album(odd_update)
+
+
+def test_a_brief_poll_asks_telegram_to_wait_only_that_long(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Waiting for the rest of an album must not hold the bot for a whole long poll."""
+    fake_telegram = use_fake_telegram(monkeypatch, httpx.Response(200, json={"ok": True, "result": []}))
+
+    get_updates(telegram_settings(), 8, 2)
+    get_updates(telegram_settings(), 8)
+
+    brief_payload, long_payload = (payload for _, payload in fake_telegram.requests)
+    assert brief_payload["timeout"] == 2
+    assert long_payload["timeout"] == telegram_api.POLL_TIMEOUT_SECONDS

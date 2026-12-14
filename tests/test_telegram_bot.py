@@ -9,7 +9,14 @@ from dimasagent.attachments.attachment_schema import MessageForAgent
 from dimasagent.bling.product_catalog import ProductCatalog
 from dimasagent.bot import telegram_bot
 from dimasagent.bot.rate_limiter import RateLimiter
-from dimasagent.bot.telegram_bot import GREETING_TEXT, SLOW_DOWN_TEXT, TROUBLE_TEXT, UNSUPPORTED_MESSAGE_TEXT, TelegramBot
+from dimasagent.bot.telegram_bot import (
+    GREETING_TEXT,
+    SLOW_DOWN_TEXT,
+    TROUBLE_TEXT,
+    UNSUPPORTED_MESSAGE_TEXT,
+    TelegramBot,
+    messages_in,
+)
 from dimasagent.llm.openrouter_client import AllModelsFailedError
 from dimasagent.telegram.update_schema import IncomingMessage, SentFile
 from dimasagent.tools.tool_schema import Requester
@@ -68,7 +75,7 @@ def test_an_allowed_person_gets_the_agent_answer(sent_texts: list[str]) -> None:
     """The text goes to the agent and its answer goes back."""
     agent = FakeAgent()
 
-    bot_with(agent).answer_message(message("tem fita?"))
+    bot_with(agent).answer_messages([message("tem fita?")])
 
     assert agent.questions == ["tem fita?"]
     assert sent_texts == ["resposta do agente"]
@@ -78,7 +85,7 @@ def test_a_stranger_gets_nothing_and_costs_nothing(sent_texts: list[str]) -> Non
     """No answer, no LLM call."""
     agent = FakeAgent()
 
-    bot_with(agent).answer_message(message("tem fita?", user_id=STRANGER))
+    bot_with(agent).answer_messages([message("tem fita?", user_id=STRANGER)])
 
     assert agent.questions == []
     assert sent_texts == []
@@ -86,7 +93,7 @@ def test_a_stranger_gets_nothing_and_costs_nothing(sent_texts: list[str]) -> Non
 
 def test_an_allowed_person_in_a_group_is_ignored(sent_texts: list[str]) -> None:
     """Others in the group would read prices and stock."""
-    bot_with(FakeAgent()).answer_message(message("tem fita?", private=False))
+    bot_with(FakeAgent()).answer_messages([message("tem fita?", private=False)])
 
     assert sent_texts == []
 
@@ -96,8 +103,8 @@ def test_start_and_novo_begin_a_new_conversation(sent_texts: list[str]) -> None:
     agent = FakeAgent()
     bot = bot_with(agent)
 
-    bot.answer_message(message("/start"))
-    bot.answer_message(message("/novo"))
+    bot.answer_messages([message("/start")])
+    bot.answer_messages([message("/novo")])
 
     assert agent.restarted_chats == [ALLOWED_USER, ALLOWED_USER]
     assert sent_texts == [GREETING_TEXT, GREETING_TEXT]
@@ -108,7 +115,7 @@ def test_a_sticker_or_voice_gets_told_what_is_understood(sent_texts: list[str]) 
     """No text and no photo or document: the agent is not called."""
     agent = FakeAgent()
 
-    bot_with(agent).answer_message(message(None))
+    bot_with(agent).answer_messages([message(None)])
 
     assert sent_texts == [UNSUPPORTED_MESSAGE_TEXT]
     assert agent.questions == []
@@ -117,10 +124,10 @@ def test_a_sticker_or_voice_gets_told_what_is_understood(sent_texts: list[str]) 
 def test_a_photo_reaches_the_agent_as_an_image(sent_texts: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
     """What the attachment reader returns is what the agent gets."""
     read_photo = MessageForAgent(text="que peca e essa?", image_data_urls=("data:image/jpeg;base64,AAAA",))
-    monkeypatch.setattr(telegram_bot, "message_for_agent", lambda settings, incoming: read_photo)
+    monkeypatch.setattr(telegram_bot, "messages_for_agent", lambda settings, sent_together: read_photo)
     agent = FakeAgent()
 
-    bot_with(agent).answer_message(message("que peca e essa?", sent_file=PHOTO))
+    bot_with(agent).answer_messages([message("que peca e essa?", sent_file=PHOTO)])
 
     assert agent.questions == ["que peca e essa?"]
     assert agent.images == [("data:image/jpeg;base64,AAAA",)]
@@ -130,13 +137,13 @@ def test_a_photo_reaches_the_agent_as_an_image(sent_texts: list[str], monkeypatc
 def test_a_refused_file_gets_the_reason_and_costs_no_llm(sent_texts: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
     """The refusal is the answer, and the agent is not called."""
 
-    def refuse(settings: object, incoming: IncomingMessage) -> MessageForAgent:
+    def refuse(settings: object, sent_together: list[IncomingMessage]) -> MessageForAgent:
         raise AttachmentRefusedError("Esse tipo de arquivo eu ainda não leio.")
 
-    monkeypatch.setattr(telegram_bot, "message_for_agent", refuse)
+    monkeypatch.setattr(telegram_bot, "messages_for_agent", refuse)
     agent = FakeAgent()
 
-    bot_with(agent).answer_message(message(None, sent_file=PHOTO))
+    bot_with(agent).answer_messages([message(None, sent_file=PHOTO)])
 
     assert sent_texts == ["Esse tipo de arquivo eu ainda não leio."]
     assert agent.questions == []
@@ -147,8 +154,8 @@ def test_too_many_messages_get_asked_to_slow_down(sent_texts: list[str]) -> None
     agent = FakeAgent()
     bot = bot_with(agent, messages_per_minute=1)
 
-    bot.answer_message(message("primeira"))
-    bot.answer_message(message("segunda"))
+    bot.answer_messages([message("primeira")])
+    bot.answer_messages([message("segunda")])
 
     assert agent.questions == ["primeira"]
     assert sent_texts == ["resposta do agente", SLOW_DOWN_TEXT]
@@ -157,6 +164,55 @@ def test_too_many_messages_get_asked_to_slow_down(sent_texts: list[str]) -> None
 @pytest.mark.parametrize("error", [AllModelsFailedError("all failed"), KeyError("bug")], ids=["models-down", "bug"])
 def test_a_failing_agent_still_gets_the_person_an_answer(sent_texts: list[str], error: Exception) -> None:
     """Never silence: the person gets a short apology."""
-    bot_with(FakeAgent(error=error)).answer_message(message("tem fita?"))
+    bot_with(FakeAgent(error=error)).answer_messages([message("tem fita?")])
 
     assert sent_texts == [TROUBLE_TEXT]
+
+
+def album_photo(number: int, caption: str | None = None) -> IncomingMessage:
+    """One photo of an album sent by ALLOWED_USER; Telegram puts the caption on one photo only."""
+    photo = SentFile(file_id=f"photo-{number}", file_name="", mime_type="image/jpeg", file_size=1000)
+    return IncomingMessage(
+        chat_id=ALLOWED_USER, is_private_chat=True, user_id=ALLOWED_USER, user_name="Ana", text=caption, sent_file=photo, media_group_id="a"
+    )
+
+
+def read_as_images(settings: object, sent_together: list[IncomingMessage]) -> MessageForAgent:
+    """Stand in for the attachment reader: each photo becomes an invented image, and the captions the text."""
+    captions = [photo.text for photo in sent_together if photo.text]
+    images = tuple(f"data:image/jpeg;base64,{photo.sent_file.file_id}" for photo in sent_together if photo.sent_file)
+    return MessageForAgent(text="\n\n".join(captions), image_data_urls=images)
+
+
+def test_an_album_gets_one_answer_about_all_its_photos(sent_texts: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Three photos sent together: one call to the agent with the three images, and one answer."""
+    monkeypatch.setattr(telegram_bot, "messages_for_agent", read_as_images)
+    agent = FakeAgent()
+
+    bot_with(agent).answer_messages([album_photo(1, "quais sao essas?"), album_photo(2), album_photo(3)])
+
+    assert agent.questions == ["quais sao essas?"]
+    assert agent.images == [("data:image/jpeg;base64,photo-1", "data:image/jpeg;base64,photo-2", "data:image/jpeg;base64,photo-3")]
+    assert sent_texts == ["resposta do agente"]
+
+
+def test_an_album_counts_once_in_the_message_limit(sent_texts: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ten photos are one thing sent, not ten messages: they do not use up the person's minute."""
+    monkeypatch.setattr(telegram_bot, "messages_for_agent", read_as_images)
+    agent = FakeAgent()
+    bot = bot_with(agent, messages_per_minute=2)
+
+    bot.answer_messages([album_photo(number) for number in range(1, 11)])
+    bot.answer_messages([message("e o preco?")])
+
+    assert sent_texts == ["resposta do agente", "resposta do agente"]
+
+
+def test_updates_without_a_readable_message_are_skipped_without_stopping_the_rest() -> None:
+    """An update of another kind, or one that breaks the reading, never keeps the others from being answered."""
+    text_update = {"update_id": 3, "message": {"chat": {"id": 1, "type": "private"}, "from": {"id": 1}, "text": "oi"}}
+    updates = [{"update_id": 1, "edited_message": {}}, {"update_id": 2, "message": {"from": {"id": 1}}}, text_update]
+
+    messages = messages_in(updates)
+
+    assert [read_message.text for read_message in messages] == ["oi"]

@@ -37,9 +37,9 @@ def get_bot_username(settings: TelegramSettings) -> str:
     return bot["username"]
 
 
-def get_updates(settings: TelegramSettings, offset: int | None) -> list[dict]:
-    """Wait for new messages; passing an offset confirms every update before it, so they never come again."""
-    payload: dict = {"timeout": POLL_TIMEOUT_SECONDS, "allowed_updates": ["message"]}
+def get_updates(settings: TelegramSettings, offset: int | None, wait_seconds: int = POLL_TIMEOUT_SECONDS) -> list[dict]:
+    """Wait up to wait_seconds for new messages; passing an offset confirms every update before it, so they never come again."""
+    payload: dict = {"timeout": wait_seconds, "allowed_updates": ["message"]}
     if offset is not None:
         payload["offset"] = offset
     return call(settings, "getUpdates", payload)
