@@ -5,8 +5,12 @@ import pytest
 
 from dimasagent.telegram import telegram_api
 from dimasagent.telegram.telegram_api import (
+    CONNECTION_ATTEMPTS,
     MAX_CAPTION_LENGTH,
+    SECONDS_BETWEEN_CONNECTION_ATTEMPTS,
+    TelegramConnectionError,
     TelegramRequestError,
+    call,
     download_file,
     get_updates,
     send_document,
@@ -15,6 +19,14 @@ from dimasagent.telegram.telegram_api import (
 )
 from dimasagent.telegram.update_schema import SentFile, belongs_to_album, incoming_message_from
 from fake_settings import FAKE_BOT_TOKEN, telegram_settings
+
+
+@pytest.fixture(autouse=True)
+def pauses(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Replace the pauses between connection attempts with a record of them, so no test waits."""
+    recorded_pauses: list[float] = []
+    monkeypatch.setattr(telegram_api.time, "sleep", recorded_pauses.append)
+    return recorded_pauses
 
 
 class FakeTelegram:
@@ -256,3 +268,81 @@ def test_a_brief_poll_asks_telegram_to_wait_only_that_long(monkeypatch: pytest.M
     brief_payload, long_payload = (payload for _, payload in fake_telegram.requests)
     assert brief_payload["timeout"] == 2
     assert long_payload["timeout"] == telegram_api.POLL_TIMEOUT_SECONDS
+
+
+class ScriptedPosts:
+    """Stands in for httpx.post: hands out the prepared answers in order, raising the exceptions, and counts the posts."""
+
+    def __init__(self, answers: list[httpx.Response | Exception]) -> None:
+        self.answers = list(answers)
+        self.post_count = 0
+
+    def post(self, url: str, json: dict, timeout: float) -> httpx.Response:
+        """Count the post, then answer it or fail it."""
+        self.post_count += 1
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+SENT = httpx.Response(200, json={"ok": True, "result": {"message_id": 1}})
+
+
+def use_scripted_posts(monkeypatch: pytest.MonkeyPatch, answers: list[httpx.Response | Exception]) -> ScriptedPosts:
+    """Send this test's calls to the prepared answers."""
+    scripted_posts = ScriptedPosts(answers)
+    monkeypatch.setattr(telegram_api.httpx, "post", scripted_posts.post)
+    return scripted_posts
+
+
+def test_a_connection_that_did_not_open_is_tried_again(monkeypatch: pytest.MonkeyPatch, pauses: list[float]) -> None:
+    """A blip of the network: the second try goes through, and the answer reaches the person."""
+    posts = use_scripted_posts(monkeypatch, [httpx.ConnectError("no route"), SENT])
+
+    assert call(telegram_settings(), "sendMessage", {"chat_id": 1, "text": "oi"}) == {"message_id": 1}
+    assert posts.post_count == 2
+    assert pauses == [SECONDS_BETWEEN_CONNECTION_ATTEMPTS]
+
+
+def test_after_the_last_attempt_the_failure_says_how_long_it_took_and_never_the_token(
+    monkeypatch: pytest.MonkeyPatch, pauses: list[float]
+) -> None:
+    """Telegram stays out of reach: the error names the method and the time, enough to tell DNS from a refusal."""
+    failures = [httpx.ConnectTimeout(f"timed out on https://api.telegram.org/bot{FAKE_BOT_TOKEN}/sendMessage")] * CONNECTION_ATTEMPTS
+    posts = use_scripted_posts(monkeypatch, failures)
+
+    with pytest.raises(TelegramConnectionError, match=r"sendMessage: ConnectTimeout after \d+\.\d s") as raised:
+        call(telegram_settings(), "sendMessage", {"chat_id": 1, "text": "oi"})
+
+    assert posts.post_count == CONNECTION_ATTEMPTS
+    assert len(pauses) == CONNECTION_ATTEMPTS - 1
+    assert FAKE_BOT_TOKEN not in str(raised.value)
+    assert raised.value.__cause__ is None
+
+
+def test_a_request_that_failed_after_connecting_is_not_sent_again(monkeypatch: pytest.MonkeyPatch, pauses: list[float]) -> None:
+    """Telegram may have delivered the message already: trying again could send it twice."""
+    posts = use_scripted_posts(monkeypatch, [httpx.ReadTimeout("no answer"), SENT])
+
+    with pytest.raises(TelegramRequestError, match="ReadTimeout"):
+        call(telegram_settings(), "sendMessage", {"chat_id": 1, "text": "oi"})
+
+    assert posts.post_count == 1
+    assert pauses == []
+
+
+def test_a_download_is_tried_again_when_the_connection_did_not_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reading a photo the person sent survives the same blips as sending."""
+    use_fake_telegram(monkeypatch, httpx.Response(200, json={"ok": True, "result": {"file_path": "photos/file_1.jpg"}}))
+    download_answers: list[httpx.Response | Exception] = [httpx.ConnectError("no route"), httpx.Response(200, content=b"foto")]
+
+    def flaky_get(url: str, timeout: float) -> httpx.Response:
+        answer = download_answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(telegram_api.httpx, "get", flaky_get)
+
+    assert download_file(telegram_settings(), "file-1") == b"foto"

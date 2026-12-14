@@ -119,7 +119,7 @@ class TelegramBot:
     def ask_agent(self, sent_together: list[IncomingMessage]) -> str:
         """Read what the person sent and return the agent's answer; any failure becomes a short reply instead of silence."""
         first_message = sent_together[0]
-        send_typing(self.telegram_settings, first_message.chat_id)
+        self.show_typing(first_message.chat_id)
         if len(sent_together) > 1:
             LOGGER.info("chat %d: an album of %d messages, answered once", first_message.chat_id, len(sent_together))
         requester = Requester(
@@ -139,6 +139,14 @@ class TelegramBot:
         except Exception:
             LOGGER.exception("unexpected failure while answering chat %d", first_message.chat_id)
             return TROUBLE_TEXT
+
+
+    def show_typing(self, chat_id: int) -> None:
+        """Show "typing..." in the chat; when Telegram fails, go on without it, since the answer is what matters."""
+        try:
+            send_typing(self.telegram_settings, chat_id)
+        except TelegramRequestError as telegram_error:
+            LOGGER.warning("could not show typing in chat %d: %s", chat_id, telegram_error)
 
 
 def messages_in(updates: list[dict]) -> list[IncomingMessage]:

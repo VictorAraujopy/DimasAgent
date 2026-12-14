@@ -5,8 +5,15 @@ pass, so the bot hears messages within a second without opening any port.
 The bot token goes inside every URL (/bot<token>/method, and /file/bot<token>/path
 for downloads), so no URL is ever put in an error: errors name only what failed.
 main.py silences the httpx logger, which prints URLs.
+
+A request whose connection never opened is tried again a few times: nothing
+reached Telegram, so nothing is ever sent twice. A request that failed after
+connecting is not, since Telegram may have done it already.
 """
 
+import logging
+import time
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -25,10 +32,19 @@ ERROR_DESCRIPTION_PREVIEW_LENGTH = 200
 DOWNLOAD_TIMEOUT_SECONDS = 60
 # Telegram refuses longer captions under a file.
 MAX_CAPTION_LENGTH = 1024
+# Covers a blip of the network or of the API (about 10 s plus the time each try takes to fail).
+CONNECTION_ATTEMPTS = 3
+SECONDS_BETWEEN_CONNECTION_ATTEMPTS = 5
+
+LOGGER = logging.getLogger(__name__)
 
 
 class TelegramRequestError(RuntimeError):
     """Telegram did not do what was asked; the message never carries the bot token."""
+
+
+class TelegramConnectionError(TelegramRequestError):
+    """The connection to Telegram never opened, so the request did not reach it."""
 
 
 def get_bot_username(settings: TelegramSettings) -> str:
@@ -66,11 +82,7 @@ def download_file(settings: TelegramSettings, file_id: str) -> bytes:
     """Download a file a person sent: ask Telegram where it is kept, then fetch it."""
     file_info = call(settings, "getFile", {"file_id": file_id})
     url = f"{TELEGRAM_FILE_URL}/bot{settings.bot_token.get_secret_value()}/{file_info['file_path']}"
-    try:
-        response = httpx.get(url, timeout=DOWNLOAD_TIMEOUT_SECONDS)
-    except httpx.HTTPError as network_error:
-        # from None: the original exception may carry the URL, and the URL carries the token.
-        raise TelegramRequestError(f"Telegram unreachable on a file download: {type(network_error).__name__}") from None
+    response = with_connection_retries("a file download", lambda: httpx.get(url, timeout=DOWNLOAD_TIMEOUT_SECONDS))
     if response.is_error:
         raise TelegramRequestError(f"Telegram answered a file download with {response.status_code}")
     return response.content
@@ -92,22 +104,46 @@ def split_text(text: str, max_length: int) -> list[str]:
 
 def call(settings: TelegramSettings, method: str, payload: dict) -> Any:
     """Call one Bot API method with a JSON payload and return its result, whose shape depends on the method."""
-    try:
-        response = httpx.post(method_url(settings, method), json=payload, timeout=REQUEST_TIMEOUT_SECONDS)
-    except httpx.HTTPError as network_error:
-        # from None: the original exception may carry the URL, and the URL carries the token.
-        raise TelegramRequestError(f"Telegram unreachable on {method}: {type(network_error).__name__}") from None
+    url = method_url(settings, method)
+    response = with_connection_retries(method, lambda: httpx.post(url, json=payload, timeout=REQUEST_TIMEOUT_SECONDS))
     return result_of(method, response)
 
 
 def call_with_file(settings: TelegramSettings, method: str, form_fields: dict[str, str], files: dict[str, tuple[str, bytes]]) -> Any:
     """Call one Bot API method that uploads a file: the fields and the file go as a multipart form, not as JSON."""
-    try:
-        response = httpx.post(method_url(settings, method), data=form_fields, files=files, timeout=REQUEST_TIMEOUT_SECONDS)
-    except httpx.HTTPError as network_error:
-        # from None: the original exception may carry the URL, and the URL carries the token.
-        raise TelegramRequestError(f"Telegram unreachable on {method}: {type(network_error).__name__}") from None
+    url = method_url(settings, method)
+    response = with_connection_retries(
+        method, lambda: httpx.post(url, data=form_fields, files=files, timeout=REQUEST_TIMEOUT_SECONDS)
+    )
     return result_of(method, response)
+
+
+def with_connection_retries(request_name: str, send_request: Callable[[], httpx.Response]) -> httpx.Response:
+    """Send a request, trying again while the connection does not open; the last failure is raised."""
+    for attempt in range(1, CONNECTION_ATTEMPTS):
+        try:
+            return send_once(request_name, send_request)
+        except TelegramConnectionError as connection_error:
+            LOGGER.warning(
+                "%s (attempt %d of %d); trying again in %d s",
+                connection_error, attempt, CONNECTION_ATTEMPTS, SECONDS_BETWEEN_CONNECTION_ATTEMPTS,
+            )
+            time.sleep(SECONDS_BETWEEN_CONNECTION_ATTEMPTS)
+    return send_once(request_name, send_request)
+
+
+def send_once(request_name: str, send_request: Callable[[], httpx.Response]) -> httpx.Response:
+    """Send the request once, turning a network failure into an error that names only the request and how long it took."""
+    started_at = time.monotonic()
+    try:
+        return send_request()
+    # from None in both: the original exception may carry the URL, and the URL carries the token.
+    except (httpx.ConnectError, httpx.ConnectTimeout) as connection_error:
+        seconds_taken = time.monotonic() - started_at
+        failure = f"Telegram unreachable on {request_name}: {type(connection_error).__name__} after {seconds_taken:.1f} s"
+        raise TelegramConnectionError(failure) from None
+    except httpx.HTTPError as network_error:
+        raise TelegramRequestError(f"Telegram unreachable on {request_name}: {type(network_error).__name__}") from None
 
 
 def method_url(settings: TelegramSettings, method: str) -> str:

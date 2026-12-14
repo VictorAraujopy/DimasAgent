@@ -18,6 +18,7 @@ from dimasagent.bot.telegram_bot import (
     messages_in,
 )
 from dimasagent.llm.openrouter_client import AllModelsFailedError
+from dimasagent.telegram.telegram_api import TelegramConnectionError
 from dimasagent.telegram.update_schema import IncomingMessage, SentFile
 from dimasagent.tools.tool_schema import Requester
 from fake_settings import bling_settings, telegram_settings
@@ -216,3 +217,18 @@ def test_updates_without_a_readable_message_are_skipped_without_stopping_the_res
     messages = messages_in(updates)
 
     assert [read_message.text for read_message in messages] == ["oi"]
+
+
+def test_typing_that_fails_does_not_cost_the_answer(sent_texts: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """"typing..." is only a courtesy: when Telegram refuses it, the agent still answers."""
+
+    def failing_typing(settings: object, chat_id: int) -> None:
+        raise TelegramConnectionError("Telegram unreachable on sendChatAction: ConnectError after 0.1 s")
+
+    monkeypatch.setattr(telegram_bot, "send_typing", failing_typing)
+    agent = FakeAgent()
+
+    bot_with(agent).answer_messages([message("tem fita?")])
+
+    assert agent.questions == ["tem fita?"]
+    assert sent_texts == ["resposta do agente"]
