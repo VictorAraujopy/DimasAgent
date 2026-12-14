@@ -1,0 +1,157 @@
+/* Layout of the Bling commercial proposal, measured on a proposal the store sent. */
+
+@page {
+  size: A4;
+  margin: 12mm 13mm 14mm 12mm;
+  @bottom-right {
+    content: counter(page) "/" counter(pages);
+    font-family: Arial, "Liberation Sans", Helvetica, sans-serif;
+    font-size: 7.5pt;
+  }
+}
+
+body {
+  margin: 0;
+  font-family: Arial, "Liberation Sans", Helvetica, sans-serif;
+  font-size: 9pt;
+  color: #000;
+}
+
+table {
+  border-collapse: collapse;
+}
+
+th, td {
+  border: 1px solid #000;
+  padding: 1.2mm 1.4mm;
+}
+
+/* Store header: logo on the left, the store's details on the right. */
+
+.store-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+}
+
+.store-logo {
+  width: 36mm;
+  margin-left: 0.5mm;
+}
+
+.store-details {
+  margin-top: 7.5mm;
+  text-align: right;
+  font-size: 8pt;
+  line-height: 1.15;
+}
+
+.proposal-title {
+  margin: 4.5mm 0 4mm;
+  text-align: center;
+  font-size: 12pt;
+}
+
+.section-label {
+  font-weight: bold;
+  margin-bottom: 1.5mm;
+}
+
+/* Customer box and, beside it, the proposal number and date. */
+
+.recipient-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  margin-left: 1mm;
+}
+
+.customer-box {
+  width: 65.5%;
+  min-height: 20mm;
+  border: 1px solid #000;
+  padding: 2mm 2.2mm;
+  line-height: 1.25;
+}
+
+.proposal-box {
+  width: 29.5%;
+}
+
+.proposal-box th,
+.proposal-box td {
+  height: 9.5mm;
+  text-align: left;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.items-label {
+  margin-top: 6mm;
+}
+
+/* Items: the same eight columns as the Bling proposal. */
+
+.items {
+  width: 100%;
+}
+
+.items th {
+  vertical-align: bottom;
+}
+
+.items td {
+  vertical-align: middle;
+}
+
+.items tr {
+  break-inside: avoid;
+}
+
+.items .description {
+  width: 40%;
+  text-align: left;
+}
+
+.items .code {
+  width: 7.5%;
+  text-align: center;
+}
+
+.items .unit {
+  width: 4%;
+  text-align: center;
+}
+
+.items .number {
+  text-align: right;
+}
+
+.similar-note {
+  margin-top: 0.6mm;
+  font-size: 7.5pt;
+  font-style: italic;
+}
+
+/* Totals: seven equal columns under the items. */
+
+.totals {
+  width: 100%;
+  margin-top: 5mm;
+  table-layout: fixed;
+  break-inside: avoid;
+}
+
+.totals th,
+.totals td {
+  text-align: right;
+}
+
+.totals th {
+  vertical-align: middle;
+}
+
+.closing {
+  margin: 5mm 0 0 1mm;
+  line-height: 1.5;
+}

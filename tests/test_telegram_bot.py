@@ -1,5 +1,6 @@
 """Tests for what one incoming message gets back from the bot, with Telegram and the agent replaced by fakes."""
 
+import logging
 from datetime import timedelta
 
 import pytest
@@ -232,3 +233,24 @@ def test_typing_that_fails_does_not_cost_the_answer(sent_texts: list[str], monke
 
     assert agent.questions == ["tem fita?"]
     assert sent_texts == ["resposta do agente"]
+
+
+class BrokenQuoteDelivery:
+    """A quote delivery that always fails, like one whose inbox folder cannot be read."""
+
+    def deliver_waiting_quotes(self) -> None:
+        """Fail."""
+        raise OSError("permission denied")
+
+
+def test_a_failing_quote_delivery_is_logged_and_the_bot_goes_on(caplog: pytest.LogCaptureFixture) -> None:
+    """Quotes are an extra: their failure must never stop the bot from answering."""
+    caplog.set_level(logging.ERROR, logger=telegram_bot.__name__)
+    limiter = RateLimiter(10, timedelta(minutes=1))
+    bot = TelegramBot(
+        telegram_settings(allowed_user_ids=str(ALLOWED_USER)), FakeAgent(), ProductCatalog(bling_settings()), limiter, BrokenQuoteDelivery()
+    )
+
+    bot.deliver_waiting_quotes()
+
+    assert "failed to deliver the waiting quotes" in caplog.text

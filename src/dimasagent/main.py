@@ -13,11 +13,13 @@ def main() -> None:
 
 
 def configure_logging() -> None:
-    """Log to the console with the time, and keep the bot token out of the log."""
+    """Log to the console with the time, keeping the bot token and the PDF library's step-by-step chatter out."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     # httpx logs every request URL at INFO, and Telegram URLs carry the bot token.
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
+    # WeasyPrint logs every step of every quote PDF at INFO.
+    logging.getLogger("weasyprint").setLevel(logging.WARNING)
 
 
 if __name__ == "__main__":

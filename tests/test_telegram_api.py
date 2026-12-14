@@ -14,6 +14,8 @@ from dimasagent.telegram.telegram_api import (
     download_file,
     get_updates,
     send_document,
+    send_document_with_html_caption,
+    send_html_message,
     send_message,
     split_text,
 )
@@ -227,6 +229,26 @@ def test_a_document_goes_as_a_multipart_form_with_its_name_and_caption(monkeypat
     }]
 
 
+def test_a_document_with_an_html_caption_goes_whole_and_asks_for_html(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the visible text counts against the limit, and a cut could split a tag: nothing is cut here."""
+    sent: list[dict] = []
+
+    def fake_post(url: str, data: dict, files: dict, timeout: float) -> httpx.Response:
+        sent.append({"method": url.rsplit("/", 1)[-1], "data": data, "files": files})
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 9}})
+
+    monkeypatch.setattr(telegram_api.httpx, "post", fake_post)
+    caption_html = "Orçamento AG-1\n" + '<a href="https://exemplo.com/' + "a" * MAX_CAPTION_LENGTH + '">Abrir o e-mail</a>'
+
+    send_document_with_html_caption(telegram_settings(), 111, "Proposta AG-1.pdf", b"%PDF", caption_html)
+
+    assert sent == [{
+        "method": "sendDocument",
+        "data": {"chat_id": "111", "caption": caption_html, "parse_mode": "HTML"},
+        "files": {"document": ("Proposta AG-1.pdf", b"%PDF")},
+    }]
+
+
 def test_a_failed_upload_never_shows_the_token(monkeypatch: pytest.MonkeyPatch) -> None:
     """Like every other call, a failed upload names only the method."""
 
@@ -346,3 +368,19 @@ def test_a_download_is_tried_again_when_the_connection_did_not_open(monkeypatch:
     monkeypatch.setattr(telegram_api.httpx, "get", flaky_get)
 
     assert download_file(telegram_settings(), "file-1") == b"foto"
+
+
+def test_an_html_message_asks_telegram_for_html_and_no_link_preview(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The sources hide each link behind a store name; a preview of the first link would fill the chat."""
+    fake_telegram = use_fake_telegram(monkeypatch, httpx.Response(200, json={"ok": True, "result": {}}))
+
+    send_html_message(telegram_settings(), 111, '<a href="https://exemplo.com">Loja</a>')
+
+    [(method, payload)] = fake_telegram.requests
+    assert method == "sendMessage"
+    assert payload == {
+        "chat_id": 111,
+        "text": '<a href="https://exemplo.com">Loja</a>',
+        "parse_mode": "HTML",
+        "link_preview_options": {"is_disabled": True},
+    }

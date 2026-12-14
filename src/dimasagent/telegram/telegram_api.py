@@ -67,6 +67,12 @@ def send_message(settings: TelegramSettings, chat_id: int, text: str) -> None:
         call(settings, "sendMessage", {"chat_id": chat_id, "text": piece})
 
 
+def send_html_message(settings: TelegramSettings, chat_id: int, html_text: str) -> None:
+    """Send one text with HTML formatting (links behind words) and no link preview; the caller escapes outside text and keeps it short."""
+    payload = {"chat_id": chat_id, "text": html_text, "parse_mode": "HTML", "link_preview_options": {"is_disabled": True}}
+    call(settings, "sendMessage", payload)
+
+
 def send_typing(settings: TelegramSettings, chat_id: int) -> None:
     """Show "typing..." in the chat while the answer is being prepared."""
     call(settings, "sendChatAction", {"chat_id": chat_id, "action": "typing"})
@@ -75,6 +81,15 @@ def send_typing(settings: TelegramSettings, chat_id: int) -> None:
 def send_document(settings: TelegramSettings, chat_id: int, file_name: str, file_content: bytes, caption: str) -> None:
     """Send a file to the chat, with a short caption under it."""
     form_fields = {"chat_id": str(chat_id), "caption": caption[:MAX_CAPTION_LENGTH]}
+    call_with_file(settings, "sendDocument", form_fields, {"document": (file_name, file_content)})
+
+
+def send_document_with_html_caption(
+    settings: TelegramSettings, chat_id: int, file_name: str, file_content: bytes, caption_html: str
+) -> None:
+    """Send a file under a caption with HTML formatting (links behind words); the caller escapes outside text and keeps it short."""
+    # Never cut here: a cut could split a tag, and Telegram refuses broken HTML.
+    form_fields = {"chat_id": str(chat_id), "caption": caption_html, "parse_mode": "HTML"}
     call_with_file(settings, "sendDocument", form_fields, {"document": (file_name, file_content)})
 
 

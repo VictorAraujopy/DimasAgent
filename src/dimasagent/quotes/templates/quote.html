@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <title>Proposta Nº {{ proposal_number }}</title>
+</head>
+<body>
+  <header class="store-header">
+    <img class="store-logo" src="data:image/png;base64,{{ logo_base64 }}" alt="">
+    <div class="store-details">
+      <div>{{ store.legal_name }}</div>
+      <div>{{ store.street_address }}</div>
+      <div>{{ store.postal_code }} - {{ store.city }}, {{ store.state }}</div>
+      <div>Telefone: {{ store.phone }}</div>
+      <div>CNPJ: {{ store.cnpj }}</div>
+    </div>
+  </header>
+
+  <h1 class="proposal-title">Proposta Nº {{ proposal_number }}</h1>
+
+  <div class="section-label">Para</div>
+  <div class="recipient-row">
+    <div class="customer-box">
+      {% if quote.billing_cnpj %}<div>CNPJ: {{ quote.billing_cnpj | cnpj_br }}</div>{% endif %}
+      {% if quote.delivery_address %}<div>Endereço de entrega: {{ quote.delivery_address }}</div>{% endif %}
+      <div>E-mail: {{ quote.customer_email }}</div>
+    </div>
+    <table class="proposal-box">
+      <tr><th>Número da Proposta</th><td>{{ proposal_number }}</td></tr>
+      <tr><th>Data</th><td>{{ quote.issued_on | date_br }}</td></tr>
+    </table>
+  </div>
+
+  <div class="section-label items-label">Itens da proposta comercial</div>
+  <table class="items">
+    <thead>
+      <tr>
+        <th class="description">Descrição do produto/serviço</th>
+        <th class="code">Código</th>
+        <th class="unit">Un</th>
+        <th class="number">Qtd.</th>
+        <th class="number">Preço lista.</th>
+        <th class="number">Desconto %</th>
+        <th class="number">Preço un.</th>
+        <th class="number">Preço total</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for line in quote.lines %}
+      <tr>
+        <td class="description">
+          {{ line.description }}
+          {% if line.similar_note %}<div class="similar-note">Similar: {{ line.similar_note }}</div>{% endif %}
+        </td>
+        <td class="code">{{ line.product_code or "" }}</td>
+        <td class="unit">{{ line.unit }}</td>
+        <td class="number">{{ line.quantity | decimal_br }}</td>
+        <td class="number">{{ line.unit_price | decimal_br }}</td>
+        <td class="number">0,00</td>
+        <td class="number">{{ line.unit_price | decimal_br }}</td>
+        <td class="number">{{ line.line_total | decimal_br }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <table class="totals">
+    <tr>
+      <th>Nº de Itens</th>
+      <th>Soma das Qtdes</th>
+      <th>Total outros itens</th>
+      <th>Desconto total dos itens</th>
+      <th>Total dos itens</th>
+      <th>Frete</th>
+      <th>Total da proposta</th>
+    </tr>
+    <tr>
+      <td>{{ quote.lines | length | decimal_br }}</td>
+      <td>{{ quote.quantity_sum | plain_number_br }}</td>
+      <td>0,00</td>
+      <td>0,00</td>
+      <td>{{ quote.items_total | decimal_br }}</td>
+      <td>0,00</td>
+      <td>{{ quote.items_total | decimal_br }}</td>
+    </tr>
+  </table>
+
+  <p class="closing">Atenciosamente,<br>Departamento de vendas</p>
+</body>
+</html>

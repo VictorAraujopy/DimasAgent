@@ -79,6 +79,14 @@ class GitHubSettings(BaseModel):
     issues_repository: str = Field(alias="GITHUB_ISSUES_REPO", pattern=GITHUB_REPOSITORY_PATTERN)
 
 
+class QuoteSettings(BaseModel):
+    """Who gets the quotes BudgetAgent hands over: one person, in their private chat with the bot."""
+
+    model_config = ConfigDict(extra="ignore", frozen=True)
+
+    recipient_user_id: int = Field(alias="QUOTE_RECIPIENT_USER_ID")
+
+
 def split_comma_separated(comma_separated_values: str) -> list[str]:
     """Split "a, b,,c" into ["a", "b", "c"]."""
     values = [value.strip() for value in comma_separated_values.split(",")]
@@ -97,3 +105,11 @@ def load_github_settings_if_set() -> GitHubSettings | None:
     if not os.environ.get("GITHUB_TOKEN"):
         return None
     return load_settings(GitHubSettings)
+
+
+def load_quote_settings_if_set() -> QuoteSettings | None:
+    """Return the quote settings, or None when no recipient was set and quotes stay off."""
+    load_dotenv(DOTENV_PATH)
+    if not os.environ.get("QUOTE_RECIPIENT_USER_ID"):
+        return None
+    return load_settings(QuoteSettings)

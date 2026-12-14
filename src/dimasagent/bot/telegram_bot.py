@@ -2,7 +2,8 @@
 
 One loop, one message at a time: wait for messages (long polling), answer each
 (a photo or a PDF is read first, see attachments/), and between polls read the
-product catalog again when it gets old. Photos and files sent together arrive
+product catalog again when it gets old and deliver the quotes BudgetAgent
+handed over (see quotes/quote_delivery.py), if quotes are on. Photos and files sent together arrive
 as separate messages and are answered once, together (see albums.py). A store team sends few messages, so a
 second message waits a few seconds for the first one's answer instead of the
 code juggling threads around a shared memory.
@@ -23,6 +24,7 @@ from dimasagent.bling.product_catalog import ProductCatalog
 from dimasagent.bot.albums import grouped_by_album, with_rest_of_albums
 from dimasagent.bot.rate_limiter import RateLimiter
 from dimasagent.llm.openrouter_client import AllModelsFailedError
+from dimasagent.quotes.quote_delivery import QuoteDelivery
 from dimasagent.settings import TelegramSettings
 from dimasagent.telegram.telegram_api import TelegramRequestError, get_bot_username, get_updates, send_message, send_typing
 from dimasagent.telegram.update_schema import IncomingMessage, incoming_message_from
@@ -46,13 +48,19 @@ class TelegramBot:
     """Receives the Telegram messages and sends back what each one gets."""
 
     def __init__(
-        self, telegram_settings: TelegramSettings, agent: ChatAgent, catalog: ProductCatalog, message_limiter: RateLimiter
+        self,
+        telegram_settings: TelegramSettings,
+        agent: ChatAgent,
+        catalog: ProductCatalog,
+        message_limiter: RateLimiter,
+        quote_delivery: QuoteDelivery | None = None,
     ) -> None:
-        """Answer through this bot, with this agent and catalog, within this per-person message limit."""
+        """Answer through this bot, with this agent and catalog, within this per-person message limit; deliver quotes when given a delivery."""
         self.telegram_settings = telegram_settings
         self.agent = agent
         self.catalog = catalog
         self.message_limiter = message_limiter
+        self.quote_delivery = quote_delivery
 
     def run_forever(self) -> None:
         """Say who the bot is, then wait for messages and answer them, one at a time, forever."""
@@ -62,6 +70,7 @@ class TelegramBot:
         offset: int | None = None
         while True:
             self.refresh_catalog_if_old()
+            self.deliver_waiting_quotes()
             updates = self.receive_updates(offset)
             if updates:
                 # The next poll confirms these updates, so a message that breaks the bot never comes back.
@@ -75,6 +84,15 @@ class TelegramBot:
             self.catalog.refresh_if_old()
         except (BlingRequestError, BlingTokenRequestError) as bling_error:
             LOGGER.warning("could not read the product catalog: %s", bling_error)
+
+    def deliver_waiting_quotes(self) -> None:
+        """Deliver the quotes waiting, when quotes are on; a failure is logged and never stops the bot."""
+        if self.quote_delivery is None:
+            return
+        try:
+            self.quote_delivery.deliver_waiting_quotes()
+        except Exception:
+            LOGGER.exception("failed to deliver the waiting quotes")
 
     def receive_updates(self, offset: int | None) -> list[dict]:
         """Wait for new updates, and for the rest of any album they start; when Telegram fails, pause a little and return none."""

@@ -28,6 +28,11 @@ def user_message(text: str, image_data_urls: tuple[str, ...] = ()) -> ChatMessag
     return {"role": "user", "content": content_parts}
 
 
+def assistant_message(text: str) -> ChatMessage:
+    """Return an answer of the model written by the code, for a turn no LLM call made (a delivered quote's note)."""
+    return {"role": "assistant", "content": text}
+
+
 def tool_result_message(tool_call_id: str, result_text: str) -> ChatMessage:
     """Return a tool's answer, tied to the call that asked for it."""
     return {"role": "tool", "tool_call_id": tool_call_id, "content": result_text}

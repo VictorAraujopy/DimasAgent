@@ -11,6 +11,7 @@ import logging
 from pathlib import Path
 
 from dimasagent.agent.chat_agent import ChatAgent
+from dimasagent.agent.memory import ConversationMemory
 from dimasagent.bling.product_catalog import ProductCatalog
 from dimasagent.bot.bot_builder import build_agent
 from dimasagent.settings import BlingSettings, LlmSettings, load_github_settings_if_set, load_settings
@@ -28,12 +29,12 @@ def main() -> None:
     """Build the agent, read the catalog, then answer what is typed until Ctrl+D."""
     logging.basicConfig(level=logging.WARNING, format="    log: %(message)s")
     logging.getLogger("dimasagent").setLevel(logging.INFO)
+    llm_settings = load_settings(LlmSettings)
     bling_settings = load_settings(BlingSettings)
     catalog = ProductCatalog(bling_settings)
-    # No Telegram settings: the terminal has no chat to send the spreadsheet of a deletion to.
-    agent = build_agent(
-        load_settings(LlmSettings), bling_settings, load_github_settings_if_set(), None, catalog, TERMINAL_MEMORY_FILE
-    )
+    memory = ConversationMemory(TERMINAL_MEMORY_FILE, llm_settings.memory_token_limit)
+    # No Telegram settings and no quote tools: the terminal has no chat to send a spreadsheet or a PDF to.
+    agent = build_agent(llm_settings, bling_settings, load_github_settings_if_set(), None, catalog, memory, quote_tools=[])
     print("Lendo o catálogo do Bling (uns 30 s)...")
     catalog.refresh_if_old()
     print(f"Pronto: {len(catalog.products)} produtos. Escreva (Ctrl+D sai, {NEW_CONVERSATION_COMMAND} começa outra conversa).")

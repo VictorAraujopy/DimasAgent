@@ -3,7 +3,7 @@
 import pytest
 from pydantic import ValidationError
 
-from dimasagent.settings import GitHubSettings, LlmSettings
+from dimasagent.settings import GitHubSettings, LlmSettings, QuoteSettings
 from fake_settings import telegram_settings
 
 
@@ -42,3 +42,10 @@ def test_github_repository_must_be_owner_slash_name() -> None:
     """A full URL instead of owner/name is refused at startup."""
     with pytest.raises(ValidationError):
         GitHubSettings.model_validate({"GITHUB_TOKEN": "t", "GITHUB_ISSUES_REPO": "https://github.com/someone/tickets"})
+
+
+def test_the_quote_recipient_must_be_a_user_id() -> None:
+    """A username or a typo in QUOTE_RECIPIENT_USER_ID stops the start instead of sending quotes nowhere."""
+    assert QuoteSettings.model_validate({"QUOTE_RECIPIENT_USER_ID": "111"}).recipient_user_id == 111
+    with pytest.raises(ValidationError):
+        QuoteSettings.model_validate({"QUOTE_RECIPIENT_USER_ID": "@fulano"})
