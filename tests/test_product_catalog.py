@@ -91,3 +91,15 @@ def test_an_old_catalog_is_read_again(bling_reads: FakeBlingReads, monkeypatch: 
     catalog.refresh_if_old()
 
     assert bling_reads.read_count == 2
+
+
+def test_a_catalog_marked_outdated_is_read_again_at_the_next_refresh(bling_reads: FakeBlingReads) -> None:
+    """After a product is written, the next refresh reads Bling even though the catalog is fresh."""
+    catalog = ProductCatalog(bling_settings())
+    catalog.refresh_if_old()
+
+    catalog.mark_outdated()
+    catalog.refresh_if_old()
+    catalog.refresh_if_old()
+
+    assert bling_reads.read_count == 2

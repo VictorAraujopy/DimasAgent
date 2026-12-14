@@ -2,10 +2,11 @@
 
 Bling's own name filter only matches the start of the whole name ("20A" or a
 brand find nothing), so the catalog is read once (about 30 requests) and
-searched here. It is read again when older than CATALOG_MAX_AGE, by the bot
-between two Telegram polls, never in the middle of an answer. A search only
-finds products here and reads their price and stock fresh from Bling; the stock
-list counts and lists with the stock read along with the catalog.
+searched here. It is read again when older than CATALOG_MAX_AGE, or right
+after Dimas wrote a product, by the bot between two Telegram polls, never in
+the middle of an answer. A search only finds products here and reads their
+price and stock fresh from Bling; the stock list counts and lists with the
+stock read along with the catalog.
 """
 
 import logging
@@ -31,12 +32,17 @@ class ProductCatalog:
         self.settings = settings
         self.products: list[ProductSummary] = []
         self.loaded_at: float | None = None
+        self.outdated = False
 
     def refresh_if_old(self) -> None:
-        """Read the products again when they were never read or are older than CATALOG_MAX_AGE."""
-        if self.loaded_at is not None and self.age_in_seconds() < CATALOG_MAX_AGE.total_seconds():
+        """Read the products again when they were never read, are older than CATALOG_MAX_AGE or were marked outdated."""
+        if self.loaded_at is not None and not self.outdated and self.age_in_seconds() < CATALOG_MAX_AGE.total_seconds():
             return
         self.load()
+
+    def mark_outdated(self) -> None:
+        """Have the next refresh read every product again, because one was just created, changed or deleted."""
+        self.outdated = True
 
     def age_in_seconds(self) -> float:
         """Return how long ago the products were read."""
@@ -47,6 +53,7 @@ class ProductCatalog:
         products = read_active_products(self.settings)
         self.products = sorted(products, key=lambda product: product.name.casefold())
         self.loaded_at = time.monotonic()
+        self.outdated = False
         LOGGER.info("product catalog read from Bling: %d active products", len(self.products))
 
     def every_product(self) -> list[ProductSummary]:

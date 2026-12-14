@@ -17,12 +17,12 @@ from dimasagent.agent.memory import ConversationMemory
 from dimasagent.agent.system_prompt import PERSON_SECTION_TITLE, SYSTEM_PROMPT
 from dimasagent.llm.reply_schema import AssistantReply, ToolCall
 from dimasagent.settings import MAX_LLM_ROUNDS_PER_MESSAGE
-from dimasagent.tools.tool_schema import Requester, Tool
+from dimasagent.tools.tool_schema import Requester, Tool, ToolError
 from dimasagent.tools.toolbox import Toolbox
 from fake_settings import llm_settings
 
 CHAT_ID = 1
-REQUESTER = Requester(user_id=111, name="Teste", chat_id=CHAT_ID)
+REQUESTER = Requester(user_id=111, name="Teste", chat_id=CHAT_ID, message_text="")
 
 
 class NoArguments(BaseModel):
@@ -136,7 +136,7 @@ def test_the_instructions_carry_the_part_written_for_the_person_who_wrote(monkey
     agent, scripted_llm = agent_with(monkeypatch, tmp_path, [text_reply("Oi!"), text_reply("Oi!")], prompts_by_user_id)
 
     agent.answer(CHAT_ID, REQUESTER, "oi")
-    agent.answer(2, Requester(user_id=222, name="Outra", chat_id=2), "oi")
+    agent.answer(2, Requester(user_id=222, name="Outra", chat_id=2, message_text=""), "oi")
 
     first_person_instructions = scripted_llm.conversations[0][0]["content"]
     other_person_instructions = scripted_llm.conversations[1][0]["content"]
@@ -158,3 +158,27 @@ def test_an_image_is_seen_in_its_turn_but_memory_keeps_only_a_note(monkeypatch: 
         {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AAAA"}},
     ]
     assert remembered_question == f"que peca e essa?\n{IMAGE_NOT_KEPT_NOTE}"
+
+
+class FailingTool(Tool):
+    """An invented tool that always fails, the way a tool reports an error to the LLM."""
+
+    name = "search_products"
+    description = "Invented failing search."
+    arguments_shape = NoArguments
+
+    def run(self, arguments: NoArguments, requester: Requester) -> dict:
+        """Fail like Bling down."""
+        raise ToolError("the store system is not answering")
+
+
+def test_an_old_tool_error_is_remembered_as_it_was(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """An error is short and never gets old: it stays, so the writing tools can tell a list from an error."""
+    agent, scripted_llm = agent_with(monkeypatch, tmp_path, [search_reply(), text_reply("Deu erro."), text_reply("Ok.")])
+    agent.toolbox = Toolbox([FailingTool()])
+    agent.answer(CHAT_ID, REQUESTER, "tem fita isolante?")
+
+    agent.answer(CHAT_ID, REQUESTER, "e agora?")
+
+    remembered_result = scripted_llm.conversations[2][3]
+    assert remembered_result == {"role": "tool", "tool_call_id": "call-1", "content": '{"error": "the store system is not answering"}'}

@@ -157,3 +157,25 @@ def test_turns_older_than_a_year_are_deleted(tmp_path: Path) -> None:
     memory.add_turn(CHAT_ID, turn("orçamento novo"))
 
     assert [found_turn.person_message for found_turn in memory.search(CHAT_ID, "orçamento")] == ["orçamento novo"]
+
+
+def test_the_last_turn_is_the_one_saved_last_in_the_current_conversation(tmp_path: Path) -> None:
+    """The writing tools read here what Dimas did right before the person's "sim"."""
+    memory = memory_in(tmp_path, FakeClock())
+    memory.add_turn(CHAT_ID, turn("primeira"))
+    memory.add_turn(CHAT_ID, turn("segunda"))
+    memory.add_turn(OTHER_CHAT_ID, turn("de outro chat"))
+
+    assert memory.last_turn(CHAT_ID) == turn("segunda")
+
+
+def test_a_new_conversation_has_no_last_turn(tmp_path: Path) -> None:
+    """A "sim" in a fresh conversation answers nothing: the list shown before belongs to the old one."""
+    clock = FakeClock()
+    memory = memory_in(tmp_path, clock)
+    assert memory.last_turn(CHAT_ID) is None
+
+    memory.add_turn(CHAT_ID, turn("pedido antigo"))
+    memory.end_conversation(CHAT_ID)
+
+    assert memory.last_turn(CHAT_ID) is None

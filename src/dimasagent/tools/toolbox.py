@@ -52,6 +52,15 @@ class Toolbox:
             return {"error": "the tool failed unexpectedly: tell the person to try again later"}
 
 
+def is_error_result(result_text: str) -> bool:
+    """Tell whether the JSON text a tool call returned is an error, {"error": "..."}, rather than the tool's answer."""
+    try:
+        result = json.loads(result_text)
+    except ValueError:
+        return False
+    return isinstance(result, dict) and "error" in result
+
+
 def definition_of(tool: Tool) -> dict:
     """Describe one tool to the LLM: its name, what it does, and the JSON Schema of its arguments."""
     return {

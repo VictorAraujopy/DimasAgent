@@ -4,7 +4,15 @@ import httpx
 import pytest
 
 from dimasagent.telegram import telegram_api
-from dimasagent.telegram.telegram_api import TelegramRequestError, download_file, get_updates, send_message, split_text
+from dimasagent.telegram.telegram_api import (
+    MAX_CAPTION_LENGTH,
+    TelegramRequestError,
+    download_file,
+    get_updates,
+    send_document,
+    send_message,
+    split_text,
+)
 from dimasagent.telegram.update_schema import SentFile, incoming_message_from
 from fake_settings import FAKE_BOT_TOKEN, telegram_settings
 
@@ -183,6 +191,40 @@ def test_a_failed_download_never_shows_the_token(monkeypatch: pytest.MonkeyPatch
 
     with pytest.raises(TelegramRequestError) as raised:
         download_file(telegram_settings(), "file-1")
+
+    assert FAKE_BOT_TOKEN not in str(raised.value)
+    assert raised.value.__cause__ is None
+
+
+def test_a_document_goes_as_a_multipart_form_with_its_name_and_caption(monkeypatch: pytest.MonkeyPatch) -> None:
+    """sendDocument uploads the bytes as a file, with the chat and a caption cut to Telegram's limit."""
+    sent: list[dict] = []
+
+    def fake_post(url: str, data: dict, files: dict, timeout: float) -> httpx.Response:
+        sent.append({"method": url.rsplit("/", 1)[-1], "data": data, "files": files})
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 9}})
+
+    monkeypatch.setattr(telegram_api.httpx, "post", fake_post)
+
+    send_document(telegram_settings(), 111, "apagados.xlsx", b"planilha", "x" * 2000)
+
+    assert sent == [{
+        "method": "sendDocument",
+        "data": {"chat_id": "111", "caption": "x" * MAX_CAPTION_LENGTH},
+        "files": {"document": ("apagados.xlsx", b"planilha")},
+    }]
+
+
+def test_a_failed_upload_never_shows_the_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Like every other call, a failed upload names only the method."""
+
+    def failing_post(url: str, data: dict, files: dict, timeout: float) -> httpx.Response:
+        raise httpx.ConnectError(f"could not reach {url}")
+
+    monkeypatch.setattr(telegram_api.httpx, "post", failing_post)
+
+    with pytest.raises(TelegramRequestError, match="sendDocument") as raised:
+        send_document(telegram_settings(), 111, "apagados.xlsx", b"planilha", "legenda")
 
     assert FAKE_BOT_TOKEN not in str(raised.value)
     assert raised.value.__cause__ is None

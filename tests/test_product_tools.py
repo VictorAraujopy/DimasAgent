@@ -13,6 +13,8 @@ from dimasagent.tools import product_tools
 from dimasagent.tools.product_tools import (
     SEARCH_PAGE_SIZE,
     STOCK_LIST_PAGE_SIZE,
+    ListInactiveProductsArguments,
+    ListInactiveProductsTool,
     ListStockArguments,
     ListStockTool,
     ProductDetailsArguments,
@@ -25,7 +27,7 @@ from dimasagent.tools.product_tools import (
 from dimasagent.tools.tool_schema import Requester, ToolError
 from fake_settings import bling_settings
 
-REQUESTER = Requester(user_id=111, name="Teste", chat_id=111)
+REQUESTER = Requester(user_id=111, name="Teste", chat_id=111, message_text="")
 
 
 def product(product_id: int, price: str = "1", stock: str = "0") -> ProductSummary:
@@ -233,3 +235,35 @@ def test_whole_quantities_stay_whole_and_fractions_stay_fractions() -> None:
     """5 pieces stay 5; 2.5 meters of cable stay 2.5."""
     assert json_number(Decimal("5.000")) == 5
     assert json_number(Decimal("2.5")) == 2.5
+
+
+def list_inactive(monkeypatch: pytest.MonkeyPatch, inactive_products: list[ProductSummary], **arguments: object) -> dict:
+    """Run list_inactive_products where Bling has these inactive products, and return what the LLM reads."""
+    monkeypatch.setattr(product_tools, "read_inactive_products", lambda settings: inactive_products)
+    tool = ListInactiveProductsTool(bling_settings())
+    return tool.run(ListInactiveProductsArguments.model_validate(arguments), REQUESTER)
+
+
+def test_inactive_products_are_listed_in_name_order_with_their_ids(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ids are there so the person can choose which ones to delete."""
+    result = list_inactive(monkeypatch, SMALL_STORE)
+
+    assert result["inactive_products"] == 4
+    assert [line["product_id"] for line in result["products"]] == [2, 3, 4, 1]
+    assert "note" not in result
+
+
+def test_words_narrow_the_inactive_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Same matching as the search: every word in the name or code."""
+    result = list_inactive(monkeypatch, SMALL_STORE, words="disj 20a")
+
+    assert [line["product_id"] for line in result["products"]] == [3, 4]
+
+
+def test_a_long_inactive_list_comes_in_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Page by page like the stock list, saying there is more."""
+    many = [stocked(number, f"PRODUTO {number:03d}", stock="0") for number in range(1, STOCK_LIST_PAGE_SIZE + 6)]
+
+    result = list_inactive(monkeypatch, many, page=2)
+
+    assert (result["page"], result["total_pages"], len(result["products"])) == (2, 2, 5)

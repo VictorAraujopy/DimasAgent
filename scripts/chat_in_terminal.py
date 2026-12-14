@@ -2,7 +2,8 @@
 
 Same agent as the bot, built by the same function. The log shows each tool the
 LLM calls and what each request cost. Tickets open for real when GITHUB_TOKEN
-is set, and Dimas asks for confirmation first.
+is set, and products are created, changed and deleted in the real Bling, always
+after the same "sim" as on Telegram; a deletion sends no spreadsheet here.
 Usage, from the project root: uv run python scripts/chat_in_terminal.py
 """
 
@@ -29,25 +30,29 @@ def main() -> None:
     logging.getLogger("dimasagent").setLevel(logging.INFO)
     bling_settings = load_settings(BlingSettings)
     catalog = ProductCatalog(bling_settings)
-    agent = build_agent(load_settings(LlmSettings), bling_settings, load_github_settings_if_set(), catalog, TERMINAL_MEMORY_FILE)
+    # No Telegram settings: the terminal has no chat to send the spreadsheet of a deletion to.
+    agent = build_agent(
+        load_settings(LlmSettings), bling_settings, load_github_settings_if_set(), None, catalog, TERMINAL_MEMORY_FILE
+    )
     print("Lendo o catálogo do Bling (uns 30 s)...")
     catalog.refresh_if_old()
     print(f"Pronto: {len(catalog.products)} produtos. Escreva (Ctrl+D sai, {NEW_CONVERSATION_COMMAND} começa outra conversa).")
-    chat_until_end_of_input(agent)
+    chat_until_end_of_input(agent, catalog)
 
 
-def chat_until_end_of_input(agent: ChatAgent) -> None:
-    """Read a line, print Dimas's answer, and repeat until the input ends."""
-    requester = Requester(user_id=TERMINAL_USER_ID, name="terminal", chat_id=TERMINAL_CHAT_ID)
+def chat_until_end_of_input(agent: ChatAgent, catalog: ProductCatalog) -> None:
+    """Read a line, print Dimas's answer, and repeat until the input ends; the catalog is read again when old, like the bot does."""
     while True:
         try:
             text = input("\nvocê: ").strip()
         except EOFError:
             return
+        catalog.refresh_if_old()
         if text == NEW_CONVERSATION_COMMAND:
             agent.start_new_conversation(TERMINAL_CHAT_ID)
             print("(conversa nova)")
         elif text:
+            requester = Requester(user_id=TERMINAL_USER_ID, name="terminal", chat_id=TERMINAL_CHAT_ID, message_text=text)
             print(f"dimas: {agent.answer(TERMINAL_CHAT_ID, requester, text)}")
 
 

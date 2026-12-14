@@ -21,7 +21,8 @@ from dimasagent.settings import (
     load_settings,
 )
 from dimasagent.tools.history_tool import SearchHistoryTool
-from dimasagent.tools.product_tools import ListStockTool, ProductDetailsTool, SearchProductsTool
+from dimasagent.tools.product_change_tools import CreateProductsTool, DeleteProductsTool, UpdateProductsTool
+from dimasagent.tools.product_tools import ListInactiveProductsTool, ListStockTool, ProductDetailsTool, SearchProductsTool
 from dimasagent.tools.ticket_tool import OpenTicketTool
 from dimasagent.tools.tool_schema import Tool
 from dimasagent.tools.toolbox import Toolbox
@@ -36,7 +37,7 @@ def build_bot() -> TelegramBot:
     telegram_settings = load_settings(TelegramSettings)
     github_settings = load_github_settings_if_set()
     catalog = ProductCatalog(bling_settings)
-    agent = build_agent(llm_settings, bling_settings, github_settings, catalog, MEMORY_FILE)
+    agent = build_agent(llm_settings, bling_settings, github_settings, telegram_settings, catalog, MEMORY_FILE)
     message_limiter = RateLimiter(MESSAGES_PER_PERSON_PER_MINUTE, timedelta(minutes=1))
     return TelegramBot(telegram_settings, agent, catalog, message_limiter)
 
@@ -45,24 +46,33 @@ def build_agent(
     llm_settings: LlmSettings,
     bling_settings: BlingSettings,
     github_settings: GitHubSettings | None,
+    telegram_settings: TelegramSettings | None,
     catalog: ProductCatalog,
     memory_file: Path,
 ) -> ChatAgent:
     """Build the agent: each chat's memory in this file, the tools it may call, the prompt for each person, and the LLM."""
     memory = ConversationMemory(memory_file, llm_settings.memory_token_limit)
-    toolbox = Toolbox(build_tools(bling_settings, github_settings, catalog, memory))
+    toolbox = Toolbox(build_tools(bling_settings, github_settings, telegram_settings, catalog, memory))
     prompts_by_user_id = load_person_prompts()
     return ChatAgent(llm_settings, toolbox, memory, prompts_by_user_id)
 
 
 def build_tools(
-    bling_settings: BlingSettings, github_settings: GitHubSettings | None, catalog: ProductCatalog, memory: ConversationMemory
+    bling_settings: BlingSettings,
+    github_settings: GitHubSettings | None,
+    telegram_settings: TelegramSettings | None,
+    catalog: ProductCatalog,
+    memory: ConversationMemory,
 ) -> list[Tool]:
-    """Return the product tools and the history search, plus the ticket tool when GitHub is configured."""
+    """Return the tools that read and write products, the history search, and tickets when GitHub is set."""
     tools: list[Tool] = [
         SearchProductsTool(catalog, bling_settings),
         ListStockTool(catalog),
+        ListInactiveProductsTool(bling_settings),
         ProductDetailsTool(bling_settings),
+        CreateProductsTool(bling_settings, catalog, memory),
+        UpdateProductsTool(bling_settings, catalog, memory),
+        DeleteProductsTool(bling_settings, catalog, memory, telegram_settings),
         SearchHistoryTool(memory),
     ]
     if github_settings is None:

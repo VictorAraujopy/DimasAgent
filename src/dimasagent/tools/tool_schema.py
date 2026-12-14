@@ -11,13 +11,16 @@ from pydantic import BaseModel, ConfigDict
 
 
 class Requester(BaseModel):
-    """The person whose message led the LLM to call a tool, and the chat they wrote in."""
+    """The person whose message led the LLM to call a tool, the chat they wrote in, and what they wrote."""
 
     model_config = ConfigDict(frozen=True)
 
     user_id: int
     name: str
     chat_id: int
+    # Exactly what the person typed (a file's caption; empty for a photo without one), set by the code, never by
+    # the LLM: the tools that write in Bling look here for the person's "sim".
+    message_text: str
 
 
 class ToolError(RuntimeError):

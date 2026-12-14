@@ -11,7 +11,7 @@ from dimasagent.tools.history_tool import (
 )
 from dimasagent.tools.tool_schema import Requester
 
-REQUESTER = Requester(user_id=111, name="Teste", chat_id=111)
+REQUESTER = Requester(user_id=111, name="Teste", chat_id=111, message_text="")
 OTHER_CHAT_ID = 222
 
 

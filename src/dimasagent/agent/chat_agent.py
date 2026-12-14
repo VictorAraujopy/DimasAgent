@@ -13,7 +13,9 @@ size estimate push out every older turn. A PDF's text is kept like any text.
 
 Tool results are kept only in their own turn too: memory keeps the call and a
 note in place of the result, so later messages read prices and stock again
-instead of reusing old ones, and carry far fewer tokens.
+instead of reusing old ones, and carry far fewer tokens. An error stays as it
+is: it is short, it does not get old, and the tools that write in Bling check
+that the list they showed came out, not an error, before taking a "sim".
 """
 
 import logging
@@ -25,7 +27,7 @@ from dimasagent.llm.openrouter_client import request_reply
 from dimasagent.llm.reply_schema import ToolCall
 from dimasagent.settings import MAX_LLM_ROUNDS_PER_MESSAGE, LlmSettings
 from dimasagent.tools.tool_schema import Requester
-from dimasagent.tools.toolbox import Toolbox
+from dimasagent.tools.toolbox import Toolbox, is_error_result
 
 LOGGER = logging.getLogger(__name__)
 
@@ -91,7 +93,7 @@ class ChatAgent:
 
 
 def message_to_remember(message: ChatMessage) -> ChatMessage:
-    """Return the message as memory keeps it: a tool result gives way to a note, tied to the same call."""
-    if message["role"] != "tool":
+    """Return the message as memory keeps it: a tool result gives way to a note, tied to the same call; an error stays."""
+    if message["role"] != "tool" or is_error_result(message["content"]):
         return message
     return tool_result_message(message["tool_call_id"], TOOL_RESULT_NOT_KEPT_NOTE)

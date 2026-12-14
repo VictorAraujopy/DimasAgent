@@ -31,8 +31,9 @@ LOGGER = logging.getLogger(__name__)
 SECONDS_AFTER_TELEGRAM_FAILURE = 5
 NEW_CONVERSATION_COMMANDS = {"/start", "/novo"}
 GREETING_TEXT = (
-    "Oi! Eu sou o Dimas, assistente da equipe da loja. Consulto produtos, preços e estoque, leio foto e PDF, "
-    "e abro um ticket pro desenvolvedor quando algo não funciona. Comecei uma conversa nova: o que você precisa?"
+    "Oi! Eu sou o Dimas, assistente da equipe da loja. Consulto produtos, preços e estoque, crio, altero e apago "
+    "produtos (sempre com a sua confirmação), leio foto e PDF, e abro um ticket pro desenvolvedor quando algo não "
+    "funciona. Comecei uma conversa nova: o que você precisa?"
 )
 UNSUPPORTED_MESSAGE_TEXT = "Por enquanto eu entendo texto, foto e PDF."
 SLOW_DOWN_TEXT = "Muitas mensagens em pouco tempo. Espera um minutinho e manda de novo?"
@@ -112,7 +113,9 @@ class TelegramBot:
     def ask_agent(self, message: IncomingMessage) -> str:
         """Read what the person sent and return the agent's answer; any failure becomes a short reply instead of silence."""
         send_typing(self.telegram_settings, message.chat_id)
-        requester = Requester(user_id=message.user_id, name=message.user_name, chat_id=message.chat_id)
+        requester = Requester(
+            user_id=message.user_id, name=message.user_name, chat_id=message.chat_id, message_text=message.text or ""
+        )
         try:
             agent_input = message_for_agent(self.telegram_settings, message)
             return self.agent.answer(message.chat_id, requester, agent_input.text, agent_input.image_data_urls)

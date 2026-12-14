@@ -6,9 +6,9 @@ from pydantic import BaseModel, Field
 
 from dimasagent.llm.reply_schema import ToolCall
 from dimasagent.tools.tool_schema import Requester, Tool, ToolError
-from dimasagent.tools.toolbox import Toolbox
+from dimasagent.tools.toolbox import Toolbox, is_error_result
 
-REQUESTER = Requester(user_id=111, name="Teste", chat_id=111)
+REQUESTER = Requester(user_id=111, name="Teste", chat_id=111, message_text="")
 
 
 class EchoArguments(BaseModel):
@@ -79,3 +79,11 @@ def test_a_tool_error_goes_to_the_llm_with_its_message() -> None:
 def test_an_unexpected_crash_becomes_a_generic_error() -> None:
     """A bug in a tool never takes the conversation down, and its details stay in the log."""
     assert "failed unexpectedly" in run_call("echo", '{"word": "bug"}')["error"]
+
+
+def test_an_error_result_is_told_apart_from_an_answer() -> None:
+    """Only {"error": ...} is an error; an answer that mentions errors, or text that is not JSON, is not."""
+    assert is_error_result('{"error": "there is no product with id 9"}')
+    assert not is_error_result('{"products": [], "note": "no error here"}')
+    assert not is_error_result('[{"error": "inside a list"}]')
+    assert not is_error_result("[Result left out of the memory: call the tool again for current data.]")

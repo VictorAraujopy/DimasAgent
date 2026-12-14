@@ -1,4 +1,4 @@
-"""Tools that read the store's products: search by words, list many by stock, and every detail of one product.
+"""Tools that read the store's products: search by words, list many by stock, list the inactive ones, and every detail of one product.
 
 A search finds the products in the catalog in memory and reads their price and
 stock fresh from Bling. The stock list counts and lists straight from the
@@ -19,9 +19,10 @@ from pydantic import BaseModel, Field
 
 from dimasagent.bling.bling_auth import BlingAuthorizationLostError, BlingTokenRequestError
 from dimasagent.bling.bling_client import BlingProductNotFoundError, BlingRequestError
-from dimasagent.bling.product_catalog import ProductCatalog
-from dimasagent.bling.product_reader import read_current_products, read_product_details
+from dimasagent.bling.product_catalog import ProductCatalog, product_matches
+from dimasagent.bling.product_reader import read_current_products, read_inactive_products, read_product_details
 from dimasagent.bling.product_schema import ProductDetails, ProductSummary
+from dimasagent.bling.text_search import words_of
 from dimasagent.settings import BlingSettings
 from dimasagent.tools.tool_schema import Requester, Tool, ToolError
 
@@ -56,6 +57,17 @@ class ListStockArguments(BaseModel):
         max_length=100,
         description="Optional: only the products with these words, matched like in search_products, e.g. 'disjuntor'. "
         "Empty: the whole catalog.",
+    )
+    page: int = Field(default=1, ge=1, description="Which page to read, starting at 1.")
+
+
+class ListInactiveProductsArguments(BaseModel):
+    """What the LLM sends to list_inactive_products."""
+
+    words: str = Field(
+        default="",
+        max_length=100,
+        description="Optional: only the inactive products with these words, matched like in search_products. Empty: all of them.",
     )
     page: int = Field(default=1, ge=1, description="Which page to read, starting at 1.")
 
@@ -148,6 +160,39 @@ class ListStockTool(Tool):
         return self.catalog.search(words)
 
 
+class ListInactiveProductsTool(Tool):
+    """List the store's inactive products, read now from Bling: the ones to look at in a clean-up."""
+
+    name = "list_inactive_products"
+    description = (
+        f"List the store's inactive products (out of sale, still kept in Bling), in name order, {STOCK_LIST_PAGE_SIZE} "
+        "per page, optionally only the ones with some words. Use it to clean up: show them, and delete with "
+        "delete_products the ones the person chooses. Reads Bling now, so it takes a few seconds."
+    )
+    arguments_shape = ListInactiveProductsArguments
+
+    def __init__(self, bling_settings: BlingSettings) -> None:
+        """Read from Bling with these settings."""
+        self.bling_settings = bling_settings
+
+    def run(self, arguments: ListInactiveProductsArguments, requester: Requester) -> dict:
+        """Read the inactive products, keep the ones with the words, and return one page of them."""
+        with reporting_bling_failures():
+            inactive_products = read_inactive_products(self.bling_settings)
+        chosen_products = sorted(with_words(arguments.words, inactive_products), key=lambda product: product.name.casefold())
+        total_pages = page_count(len(chosen_products), STOCK_LIST_PAGE_SIZE)
+        ensure_page_exists(arguments.page, total_pages)
+        result = {
+            "inactive_products": len(chosen_products),
+            "page": arguments.page,
+            "total_pages": total_pages,
+            "products": [stock_line_for_llm(product) for product in page_of(chosen_products, arguments.page, STOCK_LIST_PAGE_SIZE)],
+        }
+        if arguments.page < total_pages:
+            result["note"] = "Show this page with the count, then offer the next page or a list narrowed by words."
+        return result
+
+
 class ProductDetailsTool(Tool):
     """Read everything about one product."""
 
@@ -183,6 +228,14 @@ def reporting_bling_failures() -> Iterator[None]:
     except (BlingRequestError, BlingTokenRequestError) as bling_error:
         LOGGER.warning("Bling failed: %s", bling_error)
         raise ToolError("the store system did not answer: tell the person to try again in a few minutes") from bling_error
+
+
+def with_words(words: str, products: list[ProductSummary]) -> list[ProductSummary]:
+    """Keep the products whose name or code matches every word, or all of them when no words were given."""
+    typed_words = words_of(words)
+    if not typed_words:
+        return products
+    return [product for product in products if product_matches(typed_words, product)]
 
 
 def products_by_stock(stock_filter: str, products: list[ProductSummary]) -> list[ProductSummary]:

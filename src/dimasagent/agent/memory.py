@@ -96,6 +96,18 @@ class ConversationMemory:
         kept_turns = newest_turns_within(turns_newest_first, self.token_limit)
         return [message for turn in reversed(kept_turns) for message in turn]
 
+    def last_turn(self, chat_id: int) -> Turn | None:
+        """Return the newest turn of the chat's current conversation, or None when it has none (new, /novo, idle)."""
+        conversation_id = self.current_conversation_id(chat_id)
+        if conversation_id is None:
+            return None
+        row = self.connection.execute(
+            "SELECT messages_json FROM turns WHERE conversation_id = ? ORDER BY turn_id DESC LIMIT 1", (conversation_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        return json.loads(row[0])
+
     def add_turn(self, chat_id: int, turn: Turn) -> None:
         """Save a finished turn in the chat's current conversation, starting one when there is none."""
         now = stored_time(self.clock())
