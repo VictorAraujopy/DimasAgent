@@ -15,13 +15,15 @@ from dimasagent.quotes.quote_messages import (
     encoded_url,
     link_html,
     memory_note_turn,
+    OPEN_EMAIL_TEXT,
+    overdue_request_text,
     pdf_file_name,
     quote_label,
     sources_file_name,
 )
 from dimasagent.quotes.quote_schema import UnpricedItem
 from dimasagent.telegram.telegram_api import MAX_CAPTION_LENGTH
-from fake_quotes import CUSTOMER_EMAIL, bling_line, invented_quote, online_line, stored_quote
+from fake_quotes import CUSTOMER_EMAIL, bling_line, invented_quote, online_line, stored_chat_quote, stored_quote
 
 
 def visible_text(html_text: str) -> str:
@@ -148,3 +150,26 @@ def test_a_cut_ends_between_two_words() -> None:
     assert cut("Locker de aço com 16 portas / com pitão", 30) == "Locker de aço com 16 portas…"
     assert cut("A" * 50, 40) == "A" * 40 + "…"
     assert cut("curto", 40) == "curto"
+
+
+def test_a_chat_quote_says_it_was_asked_here_and_names_no_email() -> None:
+    caption_lines = delivery_caption_html(stored_chat_quote()).split("\n")
+
+    assert caption_lines[1] == "Pedido feito aqui no chat, 14/12/2026 às 21:40"
+    assert not any(line.startswith("Assunto") or OPEN_EMAIL_TEXT in line for line in caption_lines)
+
+
+def test_the_memory_note_of_a_chat_quote_says_it_was_asked_here() -> None:
+    [person_message, dimas_message] = memory_note_turn(stored_chat_quote())
+
+    assert person_message == {"role": "user", "content": DELIVERY_NOTE}
+    assert dimas_message["content"].startswith("Te mandei o orçamento AG-1: o pedido feito aqui no chat em 14/12/2026 às 21:40. 2 itens")
+
+
+def test_an_overdue_request_is_told_with_its_time_and_what_to_do() -> None:
+    chat_request = stored_chat_quote().chat_request
+
+    text = overdue_request_text(chat_request)
+
+    assert text.startswith("O orçamento que você pediu em 14/12/2026 às 21:40 não chegou")
+    assert "Pede de novo" in text

@@ -7,7 +7,9 @@ and only https links become links. Where each online price was seen goes in
 the same message, as a spreadsheet (sources_sheet.py) the caption points to:
 it says what the store would pay, so it never passes through the LLM nor
 enters the memory. The memory gets a short note naming only the sender's
-domain, the way BudgetAgent masks e-mail addresses before its LLM.
+domain, the way BudgetAgent masks e-mail addresses before its LLM. A quote asked
+for in the chat (build_quote) says so instead of naming an e-mail, and when it
+does not come in time the chat gets a short notice, written here too.
 """
 
 import html
@@ -19,12 +21,12 @@ from dimasagent.agent.memory import Turn
 from dimasagent.llm.chat_messages import assistant_message, user_message
 from dimasagent.quotes.brazilian_format import money_br, plain_number_br
 from dimasagent.quotes.quote_schema import PriceSource, QuoteLine, UnpricedItem
-from dimasagent.quotes.quote_store import StoredQuote
+from dimasagent.quotes.quote_store import ChatRequestRecord, StoredQuote
 
 # Quotes are dated and timed by the store's clock, whatever time zone the machine runs in.
 STORE_TIME_ZONE = ZoneInfo("America/Sao_Paulo")
 QUOTE_NUMBER_PREFIX = "AG-"
-SENT_AT_FORMAT = "%d/%m/%Y às %H:%M"
+ASKED_AT_FORMAT = "%d/%m/%Y às %H:%M"
 # An item's short name in the texts about a quote (the caption's items without price, the list of changes): the PDF has it whole.
 SHORT_DESCRIPTION_LENGTH = 40
 # These cuts keep a caption's visible text (its link is hidden) under Telegram's 1024 characters.
@@ -39,6 +41,10 @@ REST_FROM_BLING_TEXT = "O resto veio do Bling."
 DELIVERY_NOTE = (
     "[Automatic notice, not written by the person: the quote summarized in the answer below was just delivered "
     "to this chat as a PDF, with a spreadsheet of where its online prices were seen when it has any. Read it with read_quote.]"
+)
+OVERDUE_REQUEST_NOTE = (
+    "[Automatic notice, not written by the person: a quote asked for with build_quote did not arrive in time, "
+    "and the answer below told the person so.]"
 )
 
 
@@ -67,13 +73,8 @@ def pdf_caption(stored: StoredQuote) -> str:
 
 
 def delivery_caption_html(stored: StoredQuote) -> str:
-    """Caption a new quote: name and total, who asked and when, subject, e-mail link, what has no price and where prices came from."""
-    caption_lines = [
-        pdf_caption(stored),
-        html.escape(f"Pedido de {stored.quote.customer_email}, {sent_at_text(stored)}"),
-        html.escape(f"Assunto: {cut(stored.email.subject, CAPTION_SUBJECT_LENGTH)}"),
-        link_html(stored.email.gmail_link, OPEN_EMAIL_TEXT),
-    ]
+    """Caption a new quote: name and total, who asked and when, what has no price and where prices came from."""
+    caption_lines = [pdf_caption(stored), *request_lines_html(stored)]
     if stored.quote.unpriced_items:
         caption_lines.append(html.escape(unpriced_text(stored.quote.unpriced_items)))
     # The end points to the spreadsheet that goes with the PDF, or says why none does.
@@ -82,6 +83,18 @@ def delivery_caption_html(stored: StoredQuote) -> str:
     elif stored.quote.lines:
         caption_lines.append(ALL_FROM_BLING_TEXT)
     return "\n".join(caption_lines)
+
+
+def request_lines_html(stored: StoredQuote) -> list[str]:
+    """Say who asked and when: the e-mail's sender, subject and a link to it, or that it was asked here in the chat."""
+    if stored.email is None:
+        # No outside text in this line: safe as HTML.
+        return [f"Pedido feito aqui no chat, {asked_at_text(stored)}"]
+    return [
+        html.escape(f"Pedido de {stored.quote.customer_email}, {asked_at_text(stored)}"),
+        html.escape(f"Assunto: {cut(stored.email.subject, CAPTION_SUBJECT_LENGTH)}"),
+        link_html(stored.email.gmail_link, OPEN_EMAIL_TEXT),
+    ]
 
 
 def sources_lines(stored: StoredQuote) -> list[str]:
@@ -124,13 +137,34 @@ def memory_note_text(stored: StoredQuote) -> str:
     """Summarize a delivered quote in Portuguese, naming only the sender's domain."""
     quote = stored.quote
     note = (
-        f"Te mandei o orçamento {quote_label(stored)}: pedido de alguém de {sender_domain(quote.customer_email)}, "
-        f'{sent_at_text(stored)}, assunto "{cut(stored.email.subject, CAPTION_SUBJECT_LENGTH)}". '
+        f"Te mandei o orçamento {quote_label(stored)}: {request_text(stored)}. "
         f"{item_count_text(len(quote.lines))}, total {money_br(quote.items_total)}."
     )
     if quote.unpriced_items:
         note = f"{note} {unpriced_text(quote.unpriced_items)}."
     return note
+
+
+def request_text(stored: StoredQuote) -> str:
+    """Say in a few words who asked for the quote and when: a domain and subject, or this chat."""
+    if stored.email is None:
+        return f"o pedido feito aqui no chat em {asked_at_text(stored)}"
+    subject = cut(stored.email.subject, CAPTION_SUBJECT_LENGTH)
+    return f'pedido de alguém de {sender_domain(stored.quote.customer_email)}, {asked_at_text(stored)}, assunto "{subject}"'
+
+
+def overdue_request_text(chat_request: ChatRequestRecord) -> str:
+    """Tell the chat that the quote it asked for did not come, and what to do."""
+    asked_at = chat_request.requested_at.astimezone(STORE_TIME_ZONE).strftime(ASKED_AT_FORMAT)
+    return (
+        f"O orçamento que você pediu em {asked_at} não chegou: alguma coisa falhou na busca. "
+        "Pede de novo daqui a pouco; se falhar de novo, avisa quem cuida do sistema."
+    )
+
+
+def overdue_request_turn(text: str) -> Turn:
+    """Return the turn memory keeps for an overdue request: a notice in the person's place, and the text the chat got."""
+    return [user_message(OVERDUE_REQUEST_NOTE), assistant_message(text)]
 
 
 def changes_text(change_texts: list[str], total_before: Decimal, total_after: Decimal) -> str:
@@ -154,9 +188,9 @@ def unpriced_text(items: list[UnpricedItem]) -> str:
     return f"Sem preço ({len(items)}): {', '.join(shown_items)}"
 
 
-def sent_at_text(stored: StoredQuote) -> str:
-    """Say when the customer sent the e-mail, on the store's clock: 13/12/2026 às 14:02."""
-    return stored.email.sent_at.astimezone(STORE_TIME_ZONE).strftime(SENT_AT_FORMAT)
+def asked_at_text(stored: StoredQuote) -> str:
+    """Say when the quote was asked for (the e-mail sent, or the request typed), on the store's clock: 13/12/2026 às 14:02."""
+    return stored.asked_at.astimezone(STORE_TIME_ZONE).strftime(ASKED_AT_FORMAT)
 
 
 def sender_domain(email_address: str) -> str:

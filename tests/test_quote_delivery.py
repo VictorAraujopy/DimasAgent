@@ -1,17 +1,18 @@
 """Tests for delivering the handed-over quotes: inbox file in, one message out, note in memory, marked delivered."""
 
 import logging
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
-from dimasagent.agent.memory import ConversationMemory
+from dimasagent.agent.memory import ConversationMemory, current_utc_time
 from dimasagent.quotes import quote_delivery
 from dimasagent.quotes.quote_delivery import QuoteDelivery
-from dimasagent.quotes.quote_messages import DELIVERY_NOTE
+from dimasagent.quotes.quote_messages import DELIVERY_NOTE, OVERDUE_REQUEST_NOTE
 from dimasagent.quotes.quote_store import QuoteStore
 from dimasagent.telegram.telegram_api import TelegramRequestError
-from fake_quotes import RECIPIENT_CHAT_ID, FakeSender, invented_handoff
+from fake_quotes import CHAT_REQUEST_ID, OTHER_CHAT_ID, RECIPIENT_CHAT_ID, FakeSender, invented_chat_handoff, invented_handoff
 
 
 class DeliveryParts:
@@ -80,3 +81,21 @@ def test_a_quote_that_breaks_is_logged_and_the_next_one_still_goes(tmp_path: Pat
     assert "failed to deliver quote AG-1" in caplog.text
     assert [stored.number for stored in parts.store.quotes_to_send()] == [1]
     assert parts.sender.sent == [("delivery", RECIPIENT_CHAT_ID, "AG-2")]
+
+
+def test_a_chat_request_without_a_quote_in_time_is_told_once_and_a_late_quote_still_goes(tmp_path: Path) -> None:
+    """BudgetAgent failed or is down: the chat hears it once, and its memory knows; a quote that comes later is delivered."""
+    parts = DeliveryParts(tmp_path, FakeSender())
+    parts.store.add_chat_request(CHAT_REQUEST_ID, OTHER_CHAT_ID)
+    parts.store.clock = lambda: current_utc_time() + quote_delivery.CHAT_REQUEST_LONGEST_WAIT + timedelta(minutes=1)
+
+    parts.delivery.deliver_waiting_quotes()
+    parts.delivery.deliver_waiting_quotes()
+
+    [(kind, chat_id, text)] = parts.sender.sent
+    assert (kind, chat_id) == ("text", OTHER_CHAT_ID)
+    assert text.startswith("O orçamento que você pediu em")
+    assert parts.memory.messages(OTHER_CHAT_ID)[0] == {"role": "user", "content": OVERDUE_REQUEST_NOTE}
+    (parts.inbox_folder / "quote-chat.json").write_text(invented_chat_handoff().model_dump_json())
+    parts.delivery.deliver_waiting_quotes()
+    assert parts.sender.sent[-1] == ("delivery", OTHER_CHAT_ID, "AG-1")

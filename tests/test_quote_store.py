@@ -1,12 +1,23 @@
 """Tests for keeping the handed-over quotes and their revisions, in a fresh file of each test."""
 
+import sqlite3
 import stat
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from dimasagent.quotes.quote_store import KEEP_QUOTES_FOR, QuoteStore
-from fake_quotes import OTHER_CHAT_ID, RECIPIENT_CHAT_ID, bling_line, invented_handoff, invented_quote
+import pytest
+
+from dimasagent.quotes.quote_store import KEEP_QUOTES_FOR, QuoteStore, UnknownChatRequestError
+from fake_quotes import (
+    CHAT_REQUEST_ID,
+    OTHER_CHAT_ID,
+    RECIPIENT_CHAT_ID,
+    bling_line,
+    invented_chat_handoff,
+    invented_handoff,
+    invented_quote,
+)
 
 
 class FakeClock:
@@ -120,3 +131,111 @@ def test_the_file_is_readable_by_its_owner_only(tmp_path: Path) -> None:
     store_in(tmp_path)
 
     assert stat.S_IMODE((tmp_path / "quotes" / "quotes.db").stat().st_mode) == 0o600
+
+
+# The table as it was before chat requests, unused column and all: a production file looks like this.
+OLD_QUOTES_TABLE = """
+CREATE TABLE quotes (
+    quote_number INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id TEXT NOT NULL UNIQUE,
+    subject TEXT NOT NULL,
+    sent_at TEXT NOT NULL,
+    gmail_link TEXT NOT NULL,
+    chat_id INTEGER NOT NULL,
+    received_at TEXT NOT NULL,
+    delivered_at TEXT,
+    sources_sent_at TEXT
+);
+CREATE TABLE revisions (
+    quote_number INTEGER NOT NULL REFERENCES quotes (quote_number),
+    revision INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    quote_json TEXT NOT NULL,
+    changes_text TEXT NOT NULL,
+    PRIMARY KEY (quote_number, revision)
+);
+"""
+
+
+def old_file_with_quotes(quotes_file: Path, message_ids: list[str]) -> None:
+    """Write a file from before chat requests, with one delivered quote per Message-ID, numbered from 1."""
+    quotes_file.parent.mkdir(parents=True)
+    connection = sqlite3.connect(quotes_file)
+    connection.executescript(OLD_QUOTES_TABLE)
+    quote_json = invented_quote().model_dump_json()
+    with connection:
+        for message_id in message_ids:
+            cursor = connection.execute(
+                "INSERT INTO quotes (message_id, subject, sent_at, gmail_link, chat_id, received_at, delivered_at) "
+                "VALUES (?, 'Cotação', '2026-12-13T17:02:00+00:00', 'https://mail.google.com/x', ?, '2026-12-14T09:00:00+00:00', "
+                "'2026-12-14T09:01:00+00:00')",
+                (message_id, RECIPIENT_CHAT_ID),
+            )
+            connection.execute(
+                "INSERT INTO revisions VALUES (?, 1, '2026-12-14T09:00:00+00:00', ?, '')", (cursor.lastrowid, quote_json)
+            )
+    connection.close()
+
+
+def test_an_old_file_keeps_every_quote_and_never_gives_a_deleted_number_again(tmp_path: Path) -> None:
+    """The upgrade rebuilds the table: AG-1 and AG-2 stay as they were, and AG-3, deleted, is never given again."""
+    quotes_file = tmp_path / "quotes" / "quotes.db"
+    old_file_with_quotes(quotes_file, ["<pedido-1@exemplo>", "<pedido-2@exemplo>", "<pedido-3@exemplo>"])
+    connection = sqlite3.connect(quotes_file)
+    with connection:
+        connection.execute("DELETE FROM revisions WHERE quote_number = 3")
+        connection.execute("DELETE FROM quotes WHERE quote_number = 3")
+    connection.close()
+
+    store = QuoteStore(quotes_file, FakeClock())
+
+    kept = store.delivered_quotes(RECIPIENT_CHAT_ID)
+    assert [(stored.number, stored.email.message_id, stored.quote) for stored in kept] == [
+        (2, "<pedido-2@exemplo>", invented_quote()),
+        (1, "<pedido-1@exemplo>", invented_quote()),
+    ]
+    assert store.add(invented_handoff("<pedido-4@exemplo>"), RECIPIENT_CHAT_ID) == 4
+    store.add_chat_request(CHAT_REQUEST_ID, OTHER_CHAT_ID)
+    assert store.add(invented_chat_handoff(), RECIPIENT_CHAT_ID) == 5
+    assert QuoteStore(quotes_file, FakeClock()).add(invented_handoff("<pedido-6@exemplo>"), RECIPIENT_CHAT_ID) == 6
+
+
+def test_a_chat_quote_goes_back_to_the_chat_that_asked(tmp_path: Path) -> None:
+    """The e-mail recipient's chat is for e-mails; a request typed in a chat gets its quote there."""
+    store = store_in(tmp_path)
+    store.add_chat_request(CHAT_REQUEST_ID, OTHER_CHAT_ID)
+
+    quote_number = store.add(invented_chat_handoff(), RECIPIENT_CHAT_ID)
+
+    [stored] = store.quotes_to_send()
+    assert (stored.number, stored.chat_id, stored.email) == (quote_number, OTHER_CHAT_ID, None)
+    assert stored.chat_request.request_id == CHAT_REQUEST_ID
+    assert stored.asked_at == FakeClock().now
+    assert store.add(invented_chat_handoff(), RECIPIENT_CHAT_ID) is None
+
+
+def test_a_quote_for_a_chat_request_never_made_here_is_refused(tmp_path: Path) -> None:
+    """Only Dimas makes chat requests: a quote answering an unknown one goes to no chat."""
+    store = store_in(tmp_path)
+
+    with pytest.raises(UnknownChatRequestError):
+        store.add(invented_chat_handoff(), RECIPIENT_CHAT_ID)
+    assert store.quotes_to_send() == []
+
+
+def test_a_chat_request_is_overdue_after_the_wait_until_its_quote_comes_or_the_chat_is_told(tmp_path: Path) -> None:
+    """Overdue once the wait is over; never again after its quote came, or after the chat was told."""
+    clock = FakeClock()
+    store = store_in(tmp_path, clock)
+    store.add_chat_request(CHAT_REQUEST_ID, OTHER_CHAT_ID)
+    store.add_chat_request("f" * 32, RECIPIENT_CHAT_ID)
+    longest_wait = timedelta(minutes=15)
+
+    clock.now += timedelta(minutes=14)
+    assert store.overdue_chat_requests(longest_wait) == []
+    clock.now += timedelta(minutes=2)
+    assert [request.request_id for request in store.overdue_chat_requests(longest_wait)] == [CHAT_REQUEST_ID, "f" * 32]
+
+    store.add(invented_chat_handoff(), RECIPIENT_CHAT_ID)
+    store.mark_told_failed("f" * 32)
+    assert store.overdue_chat_requests(longest_wait) == []

@@ -94,3 +94,13 @@ def test_pdf_never_shows_where_an_online_price_was_seen() -> None:
 
     assert "Loja Online Exemplo" not in pdf_text
     assert "111,54" not in pdf_text
+
+
+def test_a_quote_asked_in_the_chat_shows_no_email_line() -> None:
+    chat_quote = QUOTE.model_copy(update={"customer_email": None, "billing_cnpj": None, "delivery_address": None})
+
+    pdf_text = PdfReader(io.BytesIO(render_quote_pdf(chat_quote, "AG-3", STORE))).pages[0].extract_text()
+
+    assert "Proposta Nº AG-3" in pdf_text
+    assert "E-mail" not in pdf_text
+    assert "2.900,00" in pdf_text

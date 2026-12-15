@@ -1,12 +1,15 @@
 """Take the quotes BudgetAgent dropped in Dimas's inbox folder into the quote store.
 
-BudgetAgent writes one JSON file per e-mail under a temporary name and renames
-it to .json when complete, so only whole files are read here. Each file is
-checked against the contract (handoff_schema.py), stored, and only then
-deleted: if Dimas stops in between, the file is read again and the store
-refuses its Message-ID a second time. A file that does not match the contract
-goes to rejected/, never half-read, and the log says which fields failed but
-never their values, which are customer data.
+BudgetAgent writes one JSON file per request (an e-mail, or a request typed in
+the chat) under a temporary name and renames it to .json when complete, so
+only whole files are read here. Each file is checked against the contract
+(handoff_schema.py), stored, and only then deleted: if Dimas stops in between,
+the file is read again and the store refuses its request a second time. In
+normal use every file matches: BudgetAgent writes it from the same contract.
+A file that does not match it (the two copies changed apart), or a quote for a
+chat request never made here (a file dropped by hand, a store restored from a
+backup), is never half-read: it is deleted, and the log says why, naming the
+failing fields but never their values, which are customer data.
 """
 
 import logging
@@ -16,13 +19,12 @@ from pydantic import ValidationError
 from pydantic_core import ErrorDetails
 
 from dimasagent.quotes.handoff_schema import QuoteHandoff
-from dimasagent.quotes.quote_store import QuoteStore
+from dimasagent.quotes.quote_store import QuoteStore, UnknownChatRequestError
 
 LOGGER = logging.getLogger(__name__)
 
 # Same relative path on the Mac and in the container; BudgetAgent's QUOTE_INBOX_DIR points here.
 QUOTE_INBOX_FOLDER = Path("data/quote_inbox")
-REJECTED_FOLDER_NAME = "rejected"
 HANDOFF_FILE_PATTERN = "*.json"
 
 
@@ -31,36 +33,27 @@ def create_inbox_folder(inbox_folder: Path) -> None:
     inbox_folder.mkdir(mode=0o700, parents=True, exist_ok=True)
 
 
-def receive_waiting_quotes(store: QuoteStore, inbox_folder: Path, chat_id: int) -> None:
-    """Store every whole quote file waiting in the folder, for this chat, in name order."""
+def receive_waiting_quotes(store: QuoteStore, inbox_folder: Path, recipient_chat_id: int) -> None:
+    """Store every whole quote file waiting in the folder, in name order; an e-mail's quote goes to the recipient's chat."""
     for handoff_path in sorted(inbox_folder.glob(HANDOFF_FILE_PATTERN)):
-        receive_quote_file(store, handoff_path, chat_id)
+        receive_quote_file(store, handoff_path, recipient_chat_id)
 
 
-def receive_quote_file(store: QuoteStore, handoff_path: Path, chat_id: int) -> None:
-    """Store one quote file and then delete it; a file outside the contract is moved to rejected/ instead."""
+def receive_quote_file(store: QuoteStore, handoff_path: Path, recipient_chat_id: int) -> None:
+    """Store one quote file, then delete it; a file the store cannot take is only logged, and deleted too."""
     try:
         handoff = QuoteHandoff.model_validate_json(handoff_path.read_bytes())
+        quote_number = store.add(handoff, recipient_chat_id)
     except ValidationError as validation_error:
-        reject(handoff_path, validation_error)
-        return
-    quote_number = store.add(handoff, chat_id)
-    if quote_number is None:
-        LOGGER.info("%s: its e-mail already has a quote, so the file is only deleted", handoff_path.name)
+        LOGGER.error("%s does not match the quote contract, deleted: %s", handoff_path.name, failed_fields(validation_error))
+    except UnknownChatRequestError:
+        LOGGER.error("%s answers a chat request never made here: no chat to send it to, deleted", handoff_path.name)
     else:
-        LOGGER.info("%s stored as quote %d", handoff_path.name, quote_number)
+        if quote_number is None:
+            LOGGER.info("%s: its request already has a quote, so the file is only deleted", handoff_path.name)
+        else:
+            LOGGER.info("%s stored as quote %d", handoff_path.name, quote_number)
     handoff_path.unlink()
-
-
-def reject(handoff_path: Path, validation_error: ValidationError) -> None:
-    """Move a file that does not match the contract to rejected/, and log where it fails."""
-    rejected_folder = handoff_path.parent / REJECTED_FOLDER_NAME
-    rejected_folder.mkdir(mode=0o700, exist_ok=True)
-    handoff_path.replace(rejected_folder / handoff_path.name)
-    LOGGER.warning(
-        "%s does not match the quote contract, moved to %s/: %s",
-        handoff_path.name, REJECTED_FOLDER_NAME, failed_fields(validation_error),
-    )
 
 
 def failed_fields(validation_error: ValidationError) -> str:

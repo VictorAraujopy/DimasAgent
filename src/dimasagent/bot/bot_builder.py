@@ -26,6 +26,7 @@ from dimasagent.settings import (
     load_quote_settings_if_set,
     load_settings,
 )
+from dimasagent.tools.build_quote_tool import BuildQuoteTool
 from dimasagent.tools.history_tool import SearchHistoryTool
 from dimasagent.tools.product_change_tools import CreateProductsTool, DeleteProductsTool, UpdateProductsTool
 from dimasagent.tools.product_tools import ListInactiveProductsTool, ListStockTool, ProductDetailsTool, SearchProductsTool
@@ -81,6 +82,10 @@ def build_quote_parts(
         ChangeQuoteTool(quote_store, quote_sender),
         SendQuotePdfTool(quote_store, quote_sender),
     ]
+    if quote_settings.request_folder is None:
+        LOGGER.warning("QUOTE_REQUEST_DIR is not set: build_quote stays off")
+    else:
+        tools.append(BuildQuoteTool(quote_store, quote_settings.request_folder))
     return QuoteParts(delivery=delivery, tools=tools)
 
 

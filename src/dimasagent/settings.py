@@ -7,6 +7,7 @@ stops the agent at startup with the variable's name.
 """
 
 import os
+from pathlib import Path
 
 from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
@@ -80,11 +81,14 @@ class GitHubSettings(BaseModel):
 
 
 class QuoteSettings(BaseModel):
-    """Who gets the quotes BudgetAgent hands over: one person, in their private chat with the bot."""
+    """Who gets the quotes BudgetAgent builds from e-mails, and where quote requests typed in the chat go."""
 
     model_config = ConfigDict(extra="ignore", frozen=True)
 
+    # One person, in their private chat with the bot.
     recipient_user_id: int = Field(alias="QUOTE_RECIPIENT_USER_ID")
+    # BudgetAgent's folder for the quote requests typed in the chat (build_quote); without it, that tool stays off.
+    request_folder: Path | None = Field(default=None, alias="QUOTE_REQUEST_DIR")
 
 
 def split_comma_separated(comma_separated_values: str) -> list[str]:

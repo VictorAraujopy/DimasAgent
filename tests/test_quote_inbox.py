@@ -8,9 +8,9 @@ from pathlib import Path
 import pytest
 
 from dimasagent.quotes import quote_inbox
-from dimasagent.quotes.quote_inbox import REJECTED_FOLDER_NAME, create_inbox_folder, receive_waiting_quotes
+from dimasagent.quotes.quote_inbox import create_inbox_folder, receive_waiting_quotes
 from dimasagent.quotes.quote_store import QuoteStore
-from fake_quotes import CUSTOMER_EMAIL, RECIPIENT_CHAT_ID, invented_handoff
+from fake_quotes import CHAT_REQUEST_ID, CUSTOMER_EMAIL, OTHER_CHAT_ID, RECIPIENT_CHAT_ID, invented_chat_handoff, invented_handoff
 
 
 def inbox_and_store(tmp_path: Path) -> tuple[Path, QuoteStore]:
@@ -53,7 +53,7 @@ def test_the_same_email_handed_over_again_is_only_deleted(tmp_path: Path) -> Non
     assert list(inbox_folder.iterdir()) == []
 
 
-def test_a_file_outside_the_contract_is_put_aside_and_logged_without_its_values(
+def test_a_file_outside_the_contract_is_deleted_and_logged_without_its_values(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A changed contract on one side only must not become a half-read quote, nor put customer data in the log."""
@@ -66,19 +66,20 @@ def test_a_file_outside_the_contract_is_put_aside_and_logged_without_its_values(
     receive_waiting_quotes(store, inbox_folder, RECIPIENT_CHAT_ID)
 
     assert store.quotes_to_send() == []
-    assert (inbox_folder / REJECTED_FOLDER_NAME / "quote-1.json").exists()
+    assert list(inbox_folder.iterdir()) == []
     assert "quote.number: extra_forbidden" in caplog.text
     assert CUSTOMER_EMAIL not in caplog.text
 
 
-def test_a_file_that_is_not_json_is_put_aside_too(tmp_path: Path) -> None:
+def test_a_file_that_is_not_json_is_deleted_too(tmp_path: Path) -> None:
     """Broken JSON is one more way of not matching the contract."""
     inbox_folder, store = inbox_and_store(tmp_path)
     (inbox_folder / "quote-1.json").write_text("isto não é JSON")
 
     receive_waiting_quotes(store, inbox_folder, RECIPIENT_CHAT_ID)
 
-    assert (inbox_folder / REJECTED_FOLDER_NAME / "quote-1.json").exists()
+    assert store.quotes_to_send() == []
+    assert list(inbox_folder.iterdir()) == []
 
 
 def test_the_inbox_folder_is_open_to_its_owner_only(tmp_path: Path) -> None:
@@ -86,3 +87,28 @@ def test_the_inbox_folder_is_open_to_its_owner_only(tmp_path: Path) -> None:
     inbox_folder, _ = inbox_and_store(tmp_path)
 
     assert stat.S_IMODE(inbox_folder.stat().st_mode) == 0o700
+
+
+def test_a_chat_quote_is_stored_for_the_chat_that_asked(tmp_path: Path) -> None:
+    """The recipient's chat is for e-mails: the quote of a chat request goes back to the chat that made it."""
+    inbox_folder, store = inbox_and_store(tmp_path)
+    store.add_chat_request(CHAT_REQUEST_ID, OTHER_CHAT_ID)
+    (inbox_folder / "quote-1.json").write_text(invented_chat_handoff().model_dump_json())
+
+    receive_waiting_quotes(store, inbox_folder, RECIPIENT_CHAT_ID)
+
+    assert [(stored.number, stored.chat_id) for stored in store.quotes_to_send()] == [(1, OTHER_CHAT_ID)]
+    assert list(inbox_folder.iterdir()) == []
+
+
+def test_a_quote_for_a_chat_request_never_made_here_is_deleted_and_logged(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """Nobody asked for it here, so it has no chat to go to."""
+    caplog.set_level(logging.WARNING, logger=quote_inbox.__name__)
+    inbox_folder, store = inbox_and_store(tmp_path)
+    (inbox_folder / "quote-1.json").write_text(invented_chat_handoff().model_dump_json())
+
+    receive_waiting_quotes(store, inbox_folder, RECIPIENT_CHAT_ID)
+
+    assert store.quotes_to_send() == []
+    assert list(inbox_folder.iterdir()) == []
+    assert "answers a chat request never made here" in caplog.text

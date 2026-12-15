@@ -23,7 +23,7 @@
     <div class="customer-box">
       {% if quote.billing_cnpj %}<div>CNPJ: {{ quote.billing_cnpj | cnpj_br }}</div>{% endif %}
       {% if quote.delivery_address %}<div>Endereço de entrega: {{ quote.delivery_address }}</div>{% endif %}
-      <div>E-mail: {{ quote.customer_email }}</div>
+      {% if quote.customer_email %}<div>E-mail: {{ quote.customer_email }}</div>{% endif %}
     </div>
     <table class="proposal-box">
       <tr><th>Número da Proposta</th><td>{{ proposal_number }}</td></tr>

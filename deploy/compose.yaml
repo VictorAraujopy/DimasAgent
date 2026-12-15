@@ -12,10 +12,14 @@ services:
     environment:
       # Log times in the store's time zone instead of UTC.
       TZ: America/Sao_Paulo
+      # Where BudgetAgent's request folder is mounted below; .env keeps the path used when running on the Mac.
+      QUOTE_REQUEST_DIR: /app/quote_requests
     volumes:
       # The bot's local data (Bling tokens, person prompts), at the same path relative to the project as on the
       # Mac. The folder and not single files: every token renewal saves by an atomic rename, which fails on a mounted file.
       - ../data:/app/data
+      # Only BudgetAgent's folder for the quote requests typed in the chat (build_quote). BudgetAgent sits beside this project.
+      - ../../BudgetAgent/data/chat_requests:/app/quote_requests
     # Back after a crash, and after the Mac restarts once Colima is up; stops only when stopped by hand.
     restart: unless-stopped
     # A tiny init as process 1 passes the stop signal to Python, which then stops at once instead of after 10 s.

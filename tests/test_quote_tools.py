@@ -12,7 +12,17 @@ from dimasagent.telegram.telegram_api import TelegramRequestError
 from dimasagent.tools.quote_tools import ChangeQuoteTool, ReadQuoteTool, SendQuotePdfTool
 from dimasagent.tools.tool_schema import Requester
 from dimasagent.tools.toolbox import Toolbox
-from fake_quotes import CUSTOMER_CNPJ, CUSTOMER_EMAIL, OTHER_CHAT_ID, RECIPIENT_CHAT_ID, FakeSender, invented_handoff, invented_quote
+from fake_quotes import (
+    CHAT_REQUEST_ID,
+    CUSTOMER_CNPJ,
+    CUSTOMER_EMAIL,
+    OTHER_CHAT_ID,
+    RECIPIENT_CHAT_ID,
+    FakeSender,
+    invented_chat_handoff,
+    invented_handoff,
+    invented_quote,
+)
 
 REQUESTER = Requester(user_id=RECIPIENT_CHAT_ID, name="Teste", chat_id=RECIPIENT_CHAT_ID, message_text="")
 OTHER_REQUESTER = Requester(user_id=OTHER_CHAT_ID, name="Outro", chat_id=OTHER_CHAT_ID, message_text="")
@@ -152,3 +162,16 @@ def test_the_store_keeps_the_quote_the_tools_read(tmp_path: Path) -> None:
     tools = ToolsAtHand(tmp_path)
 
     assert tools.store.delivered_quote(RECIPIENT_CHAT_ID, 1).quote == invented_quote()
+
+
+def test_read_quote_of_a_chat_quote_says_it_was_asked_here_and_finds_it_by_its_items(tmp_path: Path) -> None:
+    """A quote with no e-mail has no sender nor subject: the LLM reads that it came from this chat."""
+    tools = ToolsAtHand(tmp_path)
+    tools.store.add_chat_request(CHAT_REQUEST_ID, RECIPIENT_CHAT_ID)
+    tools.store.mark_delivered(tools.store.add(invented_chat_handoff(), RECIPIENT_CHAT_ID))
+
+    result = tools.call("read_quote", {"number": 2})
+
+    assert result["from"] == "this chat, through build_quote"
+    assert "subject" not in result
+    assert tools.call("read_quote", {"words": "disco"})["total_found"] == 2

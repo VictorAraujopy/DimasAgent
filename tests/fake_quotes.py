@@ -6,11 +6,12 @@ from decimal import Decimal
 from dimasagent.quotes.handoff_schema import EmailReference, QuoteHandoff
 from dimasagent.quotes.quote_messages import quote_label
 from dimasagent.quotes.quote_schema import OnlineSource, PriceSource, Quote, QuoteLine, UnpricedItem
-from dimasagent.quotes.quote_store import StoredQuote
+from dimasagent.quotes.quote_store import ChatRequestRecord, StoredQuote
 from dimasagent.quotes.store_profile import StoreProfile
 
 RECIPIENT_CHAT_ID = 111
 OTHER_CHAT_ID = 222
+CHAT_REQUEST_ID = "0123456789abcdef0123456789abcdef"
 CUSTOMER_EMAIL = "joao.comprador@construtora-exemplo.com.br"
 CUSTOMER_CNPJ = "98765432000110"
 # The smallest valid PNG: one transparent pixel.
@@ -99,8 +100,19 @@ def invented_email(message_id: str = "<pedido-1@construtora-exemplo.com.br>", su
 def invented_handoff(message_id: str = "<pedido-1@construtora-exemplo.com.br>", quote: Quote | None = None) -> QuoteHandoff:
     """What BudgetAgent would hand over for an invented e-mail."""
     return QuoteHandoff(
-        schema_version=1, kind="quote", email=invented_email(message_id), quote=quote if quote is not None else invented_quote()
+        schema_version=2,
+        kind="quote",
+        email=invented_email(message_id),
+        chat_request_id=None,
+        quote=quote if quote is not None else invented_quote(),
     )
+
+
+def invented_chat_handoff(request_id: str = CHAT_REQUEST_ID, quote: Quote | None = None) -> QuoteHandoff:
+    """What BudgetAgent would hand over for a request typed in the chat: no e-mail, and no customer e-mail in the quote."""
+    if quote is None:
+        quote = invented_quote().model_copy(update={"customer_email": None, "billing_cnpj": None, "delivery_address": None})
+    return QuoteHandoff(schema_version=2, kind="quote", email=None, chat_request_id=request_id, quote=quote)
 
 
 def stored_quote(quote: Quote | None = None, number: int = 1, revision: int = 1, subject: str = "Cotação material elétrico") -> StoredQuote:
@@ -108,9 +120,25 @@ def stored_quote(quote: Quote | None = None, number: int = 1, revision: int = 1,
     return StoredQuote(
         number=number,
         email=invented_email(subject=subject),
+        chat_request=None,
         chat_id=RECIPIENT_CHAT_ID,
         revision=revision,
         quote=quote if quote is not None else invented_quote(),
+    )
+
+
+def stored_chat_quote(number: int = 1) -> StoredQuote:
+    """A quote asked for in the chat on 14/12/2026 at 21:40 in São Paulo, as the store would return it."""
+    chat_request = ChatRequestRecord(
+        request_id=CHAT_REQUEST_ID, chat_id=RECIPIENT_CHAT_ID, requested_at=datetime(2026, 12, 15, 0, 40, tzinfo=UTC)
+    )
+    return StoredQuote(
+        number=number,
+        email=None,
+        chat_request=chat_request,
+        chat_id=RECIPIENT_CHAT_ID,
+        revision=1,
+        quote=invented_chat_handoff().quote,
     )
 
 

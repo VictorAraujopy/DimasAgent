@@ -92,12 +92,13 @@ class UnpricedItem(BaseModel):
 
 
 class Quote(BaseModel):
-    """The quote for one customer email: who it is for, its priced lines, and what is left for the owner."""
+    """The quote for one request: who it is for, its priced lines, and what is left for the owner."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     issued_on: date
-    customer_email: str
+    # The address that asked by email; None for a request typed in Dimas's chat.
+    customer_email: str | None
     billing_cnpj: str | None
     delivery_address: str | None
     # The percent added over online costs when this quote was built: the setting may change later.
