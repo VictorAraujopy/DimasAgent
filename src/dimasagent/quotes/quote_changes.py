@@ -1,4 +1,4 @@
-"""Apply the owner's changes to a quote: new prices, quantities and descriptions, lines taken out or put in.
+"""Apply the owner's changes to a quote: new prices, quantities and descriptions, lines taken out or put in, a new margin.
 
 The LLM only says what to change; the code changes it, the totals follow from
 the lines, and each change is described in Portuguese from the values
@@ -16,7 +16,7 @@ from typing import NamedTuple
 from dimasagent.quotes.brazilian_format import money_br, plain_number_br
 from dimasagent.quotes.change_schema import ChangeKind, QuoteChange
 from dimasagent.quotes.quote_messages import SHORT_DESCRIPTION_LENGTH, cut
-from dimasagent.quotes.quote_schema import PriceSource, Quote, QuoteLine, UnpricedItem
+from dimasagent.quotes.quote_schema import PriceSource, Quote, QuoteLine, UnpricedItem, to_cents
 
 # Long descriptions are cut in the list of changes; the PDF has them whole.
 
@@ -156,3 +156,97 @@ def manual_line(description: str, quantity: Decimal, unit: str, unit_price: Deci
         price_source=PriceSource.MANUAL,
         online_source=None,
     )
+
+
+class QuoteMarginError(ValueError):
+    """A new margin cannot be applied: the quote has no online line whose price follows the margin."""
+
+
+class RepricedQuote(NamedTuple):
+    """The quote with its online lines repriced at a new margin, and one Portuguese sentence per part of the change."""
+
+    quote: Quote
+    change_texts: list[str]
+
+
+def apply_margin(quote: Quote, margin_percent: Decimal, issued_on: date) -> RepricedQuote:
+    """Reprice the online lines from their unit cost at a new margin, keep the other lines, and date the result."""
+    if not has_online_line(quote):
+        raise QuoteMarginError(
+            "this quote has no line priced online whose price follows the margin: Bling prices are the store's own, "
+            "and a price set by hand stays as it was set; to change those, use change_quote with set_price"
+        )
+    numbered_lines = list(enumerate(quote.lines, start=1))
+    repriced_lines = [repriced_line(line, margin_percent) for _, line in numbered_lines]
+    repriced_quote = quote.model_copy(
+        update={"issued_on": issued_on, "markup_percent": margin_percent, "lines": repriced_lines}
+    )
+    change_texts = [margin_change_text(quote.markup_percent, margin_percent)]
+    change_texts += line_price_change_texts(numbered_lines, repriced_lines)
+    change_texts += kept_lines_texts(numbered_lines)
+    return RepricedQuote(quote=repriced_quote, change_texts=change_texts)
+
+
+def has_online_line(quote: Quote) -> bool:
+    """Tell whether a line is still priced online, so its price follows the margin."""
+    return any(line.price_source == PriceSource.ONLINE for line in quote.lines)
+
+
+def repriced_line(line: QuoteLine, margin_percent: Decimal) -> QuoteLine:
+    """Return an online line at its unit cost plus the new margin, rounded to cents; any other line as it is."""
+    if line.price_source != PriceSource.ONLINE:
+        return line
+    markup_factor = 1 + margin_percent / 100
+    # From the cost, never from the current price: repeated margin changes never pile up rounding.
+    return line.model_copy(update={"unit_price": to_cents(line.online_source.unit_cost * markup_factor)})
+
+
+def margin_change_text(margin_before: Decimal, margin_after: Decimal) -> str:
+    """Say how the margin over online prices changed: margem sobre os preços da internet: 30% → 15%."""
+    return f"margem sobre os preços da internet: {plain_number_br(margin_before)}% → {plain_number_br(margin_after)}%"
+
+
+def line_price_change_texts(numbered_lines: list[tuple[int, QuoteLine]], repriced_lines: list[QuoteLine]) -> list[str]:
+    """Say, for each online line whose price changed, its old and new unit price."""
+    change_texts = []
+    for (line_number, line_before), line_after in zip(numbered_lines, repriced_lines, strict=True):
+        if line_after.unit_price != line_before.unit_price:
+            change_texts.append(
+                f"linha {line_number} ({shown(line_before.description)}): preço un. "
+                f"{money_br(line_before.unit_price)} → {money_br(line_after.unit_price)}"
+            )
+    return change_texts
+
+
+def kept_lines_texts(numbered_lines: list[tuple[int, QuoteLine]]) -> list[str]:
+    """Say which lines kept their price, and why: from Bling, or priced by hand."""
+    kept_texts = []
+    bling_numbers = line_numbers_from(numbered_lines, PriceSource.BLING)
+    manual_numbers = line_numbers_from(numbered_lines, PriceSource.MANUAL)
+    if bling_numbers:
+        kept_texts.append(f"{lines_label(bling_numbers)} do Bling {kept_verb(bling_numbers)} com o preço do cadastro")
+    if manual_numbers:
+        kept_texts.append(
+            f"{lines_label(manual_numbers)} com preço definido à mão {kept_verb(manual_numbers)} com esse preço"
+        )
+    return kept_texts
+
+
+def line_numbers_from(numbered_lines: list[tuple[int, QuoteLine]], price_source: PriceSource) -> list[int]:
+    """Return the numbers of the lines whose price came from this source."""
+    return [line_number for line_number, line in numbered_lines if line.price_source == price_source]
+
+
+def lines_label(line_numbers: list[int]) -> str:
+    """Name the lines by their numbers: linha 2, or linhas 1, 4."""
+    numbers_text = ", ".join(str(line_number) for line_number in line_numbers)
+    if len(line_numbers) == 1:
+        return f"linha {numbers_text}"
+    return f"linhas {numbers_text}"
+
+
+def kept_verb(line_numbers: list[int]) -> str:
+    """Return "ficou" for one line and "ficaram" for several."""
+    if len(line_numbers) == 1:
+        return "ficou"
+    return "ficaram"

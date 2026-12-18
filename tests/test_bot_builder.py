@@ -47,4 +47,4 @@ def test_build_quote_is_on_only_with_budgetagents_request_folder(
 
     tool_names = [tool.name for tool in quote_parts.tools]
     assert ("build_quote" in tool_names) == has_build_quote
-    assert {"read_quote", "change_quote", "send_quote_pdf"} <= set(tool_names)
+    assert {"read_quote", "change_quote", "send_quote_pdf", "set_quote_margin"} <= set(tool_names)
